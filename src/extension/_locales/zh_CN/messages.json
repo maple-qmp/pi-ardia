@@ -1,0 +1,11 @@
+{
+  "extensionName": {
+    "message": "pi-ardia"
+  },
+  "extensionDescription": {
+    "message": "面向 Ardia 与 Chromium 侧边栏的极简 pi 编程助手。"
+  },
+  "actionTitle": {
+    "message": "打开 pi-ardia"
+  }
+}

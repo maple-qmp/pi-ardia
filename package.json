@@ -1,0 +1,50 @@
+{
+  "name": "pi-ardia",
+  "version": "0.1.0",
+  "description": "Minimal Ardia/Chromium side-panel bridge, native messaging launcher, MV3 extension skeleton, and context engine for pi",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.sidepanel.json",
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "build": "node tools/build-ext.mjs",
+    "build:ext": "node tools/build-ext.mjs",
+    "package:ext": "node tools/build-ext.mjs --verify",
+    "dev:sidepanel": "vite",
+    "smoke:native-host": "node tools/smoke-native-host.mjs",
+    "native-host:install": "node tools/install-native-host.mjs",
+    "native-host:uninstall": "node tools/install-native-host.mjs --uninstall"
+  },
+  "dependencies": {
+    "@radix-ui/react-collapsible": "^1.2.6",
+    "@radix-ui/react-dropdown-menu": "^2.3.1",
+    "@radix-ui/react-popover": "^1.4.1",
+    "@radix-ui/react-slot": "^1.5.4",
+    "@radix-ui/react-tooltip": "^1.5.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "highlight.js": "^11.13.0",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwind-merge": "^3.7.3",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^6.4.0",
+    "esbuild": "^0.25.12",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.7.0",
+    "vite": "^8.4.6"
+  }
+}

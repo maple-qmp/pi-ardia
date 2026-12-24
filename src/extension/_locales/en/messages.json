@@ -1,0 +1,11 @@
+{
+  "extensionName": {
+    "message": "pi-ardia"
+  },
+  "extensionDescription": {
+    "message": "Minimal pi coding agent side panel for Ardia and Chromium."
+  },
+  "actionTitle": {
+    "message": "Open pi-ardia"
+  }
+}

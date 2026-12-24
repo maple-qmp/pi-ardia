@@ -1,0 +1,267 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, X } from "lucide-react";
+import { BrowserContextEngine } from "../shared/context-engine.ts";
+import type { LocaleId, ThemePreference } from "../shared/protocol.ts";
+import { Composer } from "./components/Composer.tsx";
+import { ConnectionStatus } from "./components/ConnectionStatus.tsx";
+import { Header } from "./components/Header.tsx";
+import { MessageList } from "./components/MessageList.tsx";
+import { TooltipProvider } from "./components/ui/tooltip.tsx";
+import { usePageContext } from "./hooks/usePageContext.ts";
+import { useTheme } from "./hooks/useTheme.ts";
+import { BridgeClient, type BridgeSnapshot } from "./lib/bridge-client.ts";
+import { detectInitialLocale, normalizeLocale, t } from "./lib/i18n.ts";
+import { findPrecedingUserMessage } from "./lib/message-actions.ts";
+
+const LOCALE_STORAGE_KEY = "pi_ardia_locale";
+
+function readInitialLocale(): LocaleId {
+  try {
+    const saved = normalizeLocale(localStorage.getItem(LOCALE_STORAGE_KEY));
+    if (saved) return saved;
+  } catch {
+    // Ignore storage errors.
+  }
+  return detectInitialLocale();
+}
+
+export function App() {
+  const contextEngineRef = useRef<BrowserContextEngine | null>(null);
+  if (!contextEngineRef.current) {
+    contextEngineRef.current = new BrowserContextEngine({ browserName: "Ardia" });
+  }
+
+  const client = useMemo(
+    () =>
+      new BridgeClient({
+        onSessionReset: () => {
+          contextEngineRef.current?.reset();
+        },
+      }),
+    [],
+  );
+
+  const [snapshot, setSnapshot] = useState<BridgeSnapshot>(() =>
+    client.getSnapshot(),
+  );
+  const [locale, setLocaleState] = useState<LocaleId>(readInitialLocale);
+  const [sharePage, setSharePage] = useState(true);
+  const [draftRequest, setDraftRequest] = useState<{ id: number; text: string } | null>(
+    null,
+  );
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+  const draftSeqRef = useRef(0);
+  const pageContext = usePageContext();
+
+  useEffect(() => {
+    const unsubscribe = client.subscribe(setSnapshot);
+    void client.connect();
+    return () => {
+      unsubscribe();
+      client.dispose();
+    };
+  }, [client]);
+
+  useEffect(() => {
+    const remoteLocale = normalizeLocale(snapshot.config?.locale);
+    if (remoteLocale && remoteLocale !== locale) {
+      setLocaleState(remoteLocale);
+      try {
+        localStorage.setItem(LOCALE_STORAGE_KEY, remoteLocale);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+    // Only sync when server config locale changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot.config?.locale]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  const persistTheme = useCallback(
+    (nextTheme: ThemePreference) => {
+      void client.patchConfig({ theme: nextTheme });
+    },
+    [client],
+  );
+
+  const { theme, setTheme } = useTheme(snapshot.config?.theme, persistTheme);
+
+  const handleToggleLocale = useCallback(() => {
+    const next: LocaleId = locale === "zh-CN" ? "en" : "zh-CN";
+    setLocaleState(next);
+    try {
+      localStorage.setItem(LOCALE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors.
+    }
+    void client.patchConfig({ locale: next });
+  }, [client, locale]);
+
+  const handleSend = useCallback(
+    (text: string) => {
+      setInlineNotice(null);
+      const built = contextEngineRef.current!.buildPrompt(text, pageContext, {
+        includePage: sharePage,
+        browserName: "Ardia",
+      });
+      void client.sendPrompt(built.message, text, { onCommit: built.commit });
+    },
+    [client, pageContext, sharePage],
+  );
+
+  const handleEditMessage = useCallback(
+    async (messageId: string, nextText: string) => {
+      const trimmed = nextText.trim();
+      if (!trimmed) return;
+      setInlineNotice(null);
+      const res = await client.forkBeforeUserMessage(messageId);
+      if (res.forked) {
+        const built = contextEngineRef.current!.buildPrompt(trimmed, pageContext, {
+          includePage: sharePage,
+          browserName: "Ardia",
+        });
+        await client.sendPrompt(built.message, trimmed, { onCommit: built.commit });
+        return;
+      }
+      if (res.reason !== "cancelled") {
+        draftSeqRef.current += 1;
+        setDraftRequest({ id: draftSeqRef.current, text: trimmed });
+        setInlineNotice(t(locale, "editFallbackNotice"));
+      }
+    },
+    [client, locale, pageContext, sharePage],
+  );
+
+  const handleRetryMessage = useCallback(
+    async (assistantMessageId: string) => {
+      const userMsg = findPrecedingUserMessage(
+        snapshot.chat.messages,
+        assistantMessageId,
+      );
+      if (!userMsg) return;
+      setInlineNotice(null);
+      const res = await client.forkBeforeUserMessage(userMsg.id);
+      if (res.reason === "cancelled") return;
+      const built = contextEngineRef.current!.buildPrompt(userMsg.text, pageContext, {
+        includePage: sharePage,
+        browserName: "Ardia",
+      });
+      await client.sendPrompt(built.message, userMsg.text, { onCommit: built.commit });
+    },
+    [client, pageContext, sharePage, snapshot.chat.messages],
+  );
+
+  const handleNewSession = useCallback(() => {
+    void client.newSession();
+  }, [client]);
+
+  const handleSelectSession = useCallback(
+    (sessionPath: string) => {
+      void client.switchSession(sessionPath);
+    },
+    [client],
+  );
+
+  const handleDeleteSession = useCallback(
+    (sessionPath: string) => client.deleteSession(sessionPath),
+    [client],
+  );
+
+  const isCurrentEmpty = snapshot.chat.messages.length === 0;
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <div className="flex h-full flex-col bg-background text-foreground">
+        <Header
+          locale={locale}
+          theme={theme}
+          sessions={snapshot.sessions}
+          currentSessionPath={snapshot.sessionPath}
+          currentSessionId={snapshot.sessionId}
+          connected={snapshot.phase === "connected"}
+          isCurrentEmpty={isCurrentEmpty}
+          isStreaming={snapshot.chat.isStreaming}
+          onSelectSession={handleSelectSession}
+          onDeleteSession={handleDeleteSession}
+          onNewSession={handleNewSession}
+          onThemeChange={setTheme}
+          onToggleLocale={handleToggleLocale}
+        />
+
+        <ConnectionStatus
+          locale={locale}
+          phase={snapshot.phase}
+          reconnectAttempt={snapshot.reconnectAttempt}
+          maxReconnectAttempts={snapshot.maxReconnectAttempts}
+          errorCode={snapshot.errorCode}
+          errorMessage={snapshot.errorMessage}
+          errorDetail={snapshot.errorDetail}
+          installCommand={snapshot.installCommand}
+          onRetry={() => void client.connect()}
+          onRestart={() => void client.restart()}
+          onReconnect={() => void client.reconnect()}
+        />
+
+        {snapshot.chat.loadErrors.length > 0 && (
+          <div className="mx-3 mt-2 shrink-0 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <details className="min-w-0 flex-1">
+                <summary className="cursor-pointer select-none font-medium">
+                  {t(locale, "loadErrorsTitle", { n: snapshot.chat.loadErrors.length })}
+                </summary>
+                <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-amber-500/25 bg-background/70 p-2 font-mono text-[10.5px] text-foreground">
+                  {snapshot.chat.loadErrors.join("\n")}
+                </pre>
+              </details>
+              <button
+                type="button"
+                onClick={() => client.clearLoadErrors()}
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-amber-500/20 cursor-pointer"
+                aria-label={t(locale, "dismiss")}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <MessageList
+          messages={snapshot.chat.messages}
+          locale={locale}
+          hideThinkingBlock={snapshot.hideThinkingBlock}
+          workspace={snapshot.workspace}
+          systemNotice={snapshot.chat.systemNotice}
+          composerUnlocked={snapshot.composerUnlocked}
+          isStreaming={snapshot.chat.isStreaming}
+          onEditMessage={handleEditMessage}
+          onRetryMessage={handleRetryMessage}
+        />
+
+        <Composer
+          locale={locale}
+          phase={snapshot.phase}
+          composerUnlocked={snapshot.composerUnlocked}
+          isStreaming={snapshot.chat.isStreaming}
+          pageContext={pageContext}
+          sharePage={sharePage}
+          currentModel={snapshot.currentModel}
+          availableModels={snapshot.availableModels}
+          thinkingLevel={snapshot.thinkingLevel}
+          availableThinkingLevels={snapshot.availableThinkingLevels}
+          onToggleSharePage={setSharePage}
+          onSend={handleSend}
+          onAbort={() => void client.abort()}
+          onSelectModel={(model) => void client.setModel(model)}
+          onSelectThinkingLevel={(level) => void client.setThinkingLevel(level)}
+          draftRequest={draftRequest}
+          inlineNotice={inlineNotice}
+          onDismissNotice={() => setInlineNotice(null)}
+        />
+      </div>
+    </TooltipProvider>
+  );
+}
