@@ -16,13 +16,18 @@ import type { ConnectionPhase, ModelDescriptor } from "../lib/bridge-client.ts";
 import { t, translateThinkingLevel } from "../lib/i18n.ts";
 import { isSafeFaviconUrl } from "../lib/url-safety.ts";
 import { cn } from "../lib/utils.ts";
-import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "./ui/input-group.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
@@ -174,9 +179,12 @@ export function Composer({
         </div>
       )}
 
-      <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm transition-shadow focus-within:ring-2 focus-within:ring-ring/40">
+      <InputGroup className="overflow-hidden rounded-2xl border-border bg-card shadow-sm">
         {pageContext && sharePage && (
-          <div className="border-b border-border/80 bg-muted/40 px-2.5 py-1.5">
+          <InputGroupAddon
+            align="block-start"
+            className="cursor-default flex-col items-stretch gap-1.5 border-b border-border/80 bg-muted/40 px-2.5 py-1.5"
+          >
             <div className="flex items-center gap-2">
               {isSafeFaviconUrl(pageContext.faviconUrl) && !faviconFailed ? (
                 <img
@@ -218,21 +226,21 @@ export function Composer({
             </div>
 
             {selectionText && (
-              <div className="mt-1.5 flex items-center gap-2 border-l-2 border-dashed border-muted-foreground/45 pl-2">
-                <p className="min-w-0 flex-1 truncate text-[11px] italic text-muted-foreground">
+              <div className="flex items-center gap-2 border-l-2 border-dashed border-muted-foreground/45 pl-2">
+                <p className="min-w-0 flex-1 truncate text-[11px] font-normal italic text-muted-foreground">
                   {selectionText}
                 </p>
                 {pageContext.selectionTruncated && (
-                  <span className="shrink-0 text-[10px] text-muted-foreground/80">
+                  <span className="shrink-0 text-[10px] font-normal text-muted-foreground/80">
                     {t(locale, "selectionTruncated")}
                   </span>
                 )}
               </div>
             )}
-          </div>
+          </InputGroupAddon>
         )}
 
-        <textarea
+        <InputGroupTextarea
           ref={textareaRef}
           rows={2}
           value={draft}
@@ -240,14 +248,16 @@ export function Composer({
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
-          className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[13.5px] leading-relaxed text-foreground placeholder:text-muted-foreground/75 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         />
 
-        <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
+        <InputGroupAddon
+          align="block-end"
+          className="justify-between gap-2 px-2 pb-2 pt-1"
+        >
           <div className="flex min-w-0 items-center gap-1">
             <Popover open={modelOpen} onOpenChange={setModelOpen}>
               <PopoverTrigger asChild>
-                <Button
+                <InputGroupButton
                   variant="ghost"
                   size="xs"
                   disabled={!composerUnlocked}
@@ -255,7 +265,7 @@ export function Composer({
                 >
                   <span className="truncate">{modelLabel}</span>
                   <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
-                </Button>
+                </InputGroupButton>
               </PopoverTrigger>
               <PopoverContent align="start" side="top" className="w-72 p-1.5">
                 <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-border bg-background px-2 py-1">
@@ -319,7 +329,7 @@ export function Composer({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="inline-flex">
-                    <Button
+                    <InputGroupButton
                       variant="ghost"
                       size="xs"
                       disabled
@@ -330,7 +340,7 @@ export function Composer({
                       <span className="max-w-[72px] truncate">
                         {translateThinkingLevel(locale, "off")}
                       </span>
-                    </Button>
+                    </InputGroupButton>
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="top">
@@ -341,7 +351,7 @@ export function Composer({
               availableThinkingLevels.length > 0 && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button
+                    <InputGroupButton
                       variant="ghost"
                       size="xs"
                       disabled={!composerUnlocked}
@@ -354,7 +364,7 @@ export function Composer({
                           ? translateThinkingLevel(locale, thinkingLevel)
                           : t(locale, "thinkingLevel")}
                       </span>
-                    </Button>
+                    </InputGroupButton>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" side="top" className="min-w-[8.5rem]">
                     {availableThinkingLevels.map((lvl) => (
@@ -379,23 +389,23 @@ export function Composer({
           {isStreaming ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
-                  size="icon"
+                <InputGroupButton
+                  size="icon-sm"
                   variant="default"
                   onClick={onAbort}
                   className="h-7 w-7 shrink-0 rounded-full"
                   aria-label={t(locale, "stop")}
                 >
                   <Square className="h-3 w-3 fill-current" />
-                </Button>
+                </InputGroupButton>
               </TooltipTrigger>
               <TooltipContent side="top">{t(locale, "stop")}</TooltipContent>
             </Tooltip>
           ) : (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
-                  size="icon"
+                <InputGroupButton
+                  size="icon-sm"
                   variant="default"
                   disabled={!canSend}
                   onClick={handleSubmit}
@@ -403,13 +413,13 @@ export function Composer({
                   aria-label={t(locale, "send")}
                 >
                   <ArrowUp className="h-3.5 w-3.5" />
-                </Button>
+                </InputGroupButton>
               </TooltipTrigger>
               <TooltipContent side="top">{t(locale, "send")}</TooltipContent>
             </Tooltip>
           )}
-        </div>
-      </div>
+        </InputGroupAddon>
+      </InputGroup>
     </div>
   );
 }

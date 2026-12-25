@@ -1,23 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  AlertCircle,
-  Check,
-  CheckCircle2,
-  ChevronRight,
-  Copy,
-  Loader2,
-  Wrench,
-} from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, Copy, Loader2 } from "lucide-react";
 import type { LocaleId } from "../../shared/protocol.ts";
 import type { ToolCallItem } from "../lib/chat-state.ts";
 import { t } from "../lib/i18n.ts";
 import { formatToolDuration, toolSummary } from "../lib/tool-summary.ts";
 import { cn } from "../lib/utils.ts";
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./ui/collapsible.tsx";
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "./ui/trace.tsx";
 
 export interface ToolCallCardProps {
   tool: ToolCallItem;
@@ -50,6 +46,15 @@ export function ToolCallCard({ tool, locale, workspace }: ToolCallCardProps) {
   const summary = toolSummary(tool.name, tool.args, workspace ?? undefined);
   const duration = formatToolDuration(tool.durationMs);
 
+  const traceStatus: "running" | "error" | "pending" | undefined =
+    tool.status === "running"
+      ? "running"
+      : tool.status === "pending"
+        ? "pending"
+        : tool.status === "error"
+          ? "error"
+          : undefined;
+
   const StatusIcon =
     tool.status === "running" || tool.status === "pending"
       ? Loader2
@@ -72,49 +77,38 @@ export function ToolCallCard({ tool, locale, workspace }: ToolCallCardProps) {
   };
 
   return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className={cn(
-        "overflow-hidden rounded-xl border border-border bg-card/70 transition-colors",
-        tool.status === "error" && "border-destructive/40",
-      )}
-    >
-      <CollapsibleTrigger className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring cursor-pointer">
-        <ChevronRight
-          className={cn(
-            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150",
-            open && "rotate-90",
+    <TraceCollapsible open={open} onOpenChange={setOpen}>
+      <TraceCollapsibleTrigger className="w-full justify-start text-[11.5px]">
+        <TraceLine status={traceStatus} className="gap-1.5 text-[11.5px]">
+          <TraceIcon className="[&_svg:not([class*='size-'])]:size-3.5">
+            <StatusIcon
+              className={cn(
+                "h-3.5 w-3.5",
+                (tool.status === "running" || tool.status === "pending") &&
+                  "animate-spin",
+                tool.status === "success" && "text-emerald-600 dark:text-emerald-400",
+                tool.status === "error" && "text-destructive",
+              )}
+            />
+          </TraceIcon>
+          <TraceTitle className="font-mono text-[11.5px]">
+            <span className="font-semibold text-foreground">{summary.name}</span>
+            {summary.args && (
+              <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
+                {summary.args}
+              </span>
+            )}
+          </TraceTitle>
+          {duration && (
+            <TraceDescription className="font-mono text-[10px]">
+              {duration}
+            </TraceDescription>
           )}
-        />
-        <Wrench className="h-3 w-3 shrink-0 text-muted-foreground/80" />
-        <span className="shrink-0 font-mono text-[11.5px] font-semibold text-foreground">
-          {summary.name}
-        </span>
-        {summary.args && (
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-            {summary.args}
-          </span>
-        )}
-        {!summary.args && <span className="flex-1" />}
-        {duration && (
-          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-            {duration}
-          </span>
-        )}
-        <StatusIcon
-          className={cn(
-            "h-3.5 w-3.5 shrink-0",
-            (tool.status === "running" || tool.status === "pending") &&
-              "animate-spin text-muted-foreground",
-            tool.status === "success" && "text-emerald-600 dark:text-emerald-400",
-            tool.status === "error" && "text-destructive",
-          )}
-        />
-      </CollapsibleTrigger>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
 
-      <CollapsibleContent className="border-t border-border bg-muted/40 px-2.5 py-2 text-[11px]">
-        <div className="space-y-2">
+      <TraceCollapsibleContent className="text-[11px]">
+        <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
           {tool.args && (
             <div>
               <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -182,7 +176,7 @@ export function ToolCallCard({ tool, locale, workspace }: ToolCallCardProps) {
             )}
           </div>
         </div>
-      </CollapsibleContent>
-    </Collapsible>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }

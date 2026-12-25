@@ -23,6 +23,7 @@ const buttonVariants = cva(
         xs: "h-6 px-2 text-[11px]",
         icon: "h-7 w-7 p-0",
         "icon-sm": "h-6 w-6 p-0",
+        "icon-xs": "h-6 w-6 p-0",
       },
     },
     defaultVariants: {
@@ -44,6 +45,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     return (
       <Comp
         ref={ref}
+        data-slot="button"
+        data-variant={variant}
+        data-size={size}
         type={asChild ? undefined : type}
         className={cn(buttonVariants({ variant, size, className }))}
         {...props}

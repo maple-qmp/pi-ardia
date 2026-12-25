@@ -230,6 +230,7 @@ export function App() {
         )}
 
         <MessageList
+          sessionKey={snapshot.sessionPath ?? snapshot.sessionId ?? "default"}
           messages={snapshot.chat.messages}
           locale={locale}
           hideThinkingBlock={snapshot.hideThinkingBlock}
