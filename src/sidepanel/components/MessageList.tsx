@@ -332,6 +332,7 @@ export function MessageList({
                                   streaming={Boolean(
                                     msg.streaming && !msg.thinkingDone,
                                   )}
+                                  durationMs={msg.thinkingDurationMs}
                                   locale={locale}
                                 />
                               )}
@@ -341,6 +342,7 @@ export function MessageList({
                                   tool={tool}
                                   locale={locale}
                                   workspace={workspace}
+                                  aborted={msg.aborted}
                                 />
                               ))}
                             </Trace>

@@ -26,6 +26,8 @@ export interface ChatMessage {
   timestamp: number;
   streaming?: boolean;
   thinkingDone?: boolean;
+  thinkingStartedAt?: number;
+  thinkingDurationMs?: number;
   level?: "info" | "warn" | "error";
   optimistic?: boolean;
 }
@@ -78,9 +80,20 @@ export function resetStreamingState(state: ChatState): ChatState {
     activeStream: null,
     pendingToolStarts: undefined,
     messages: hasStreamingMessage
-      ? state.messages.map((msg) =>
-          msg.streaming ? { ...msg, streaming: false, thinkingDone: true } : msg,
-        )
+      ? state.messages.map((msg) => {
+          if (!msg.streaming) return msg;
+          const thinkingDurationMs =
+            msg.thinkingDurationMs ??
+            (msg.thinkingStartedAt !== undefined
+              ? Math.max(0, Date.now() - msg.thinkingStartedAt)
+              : undefined);
+          return {
+            ...msg,
+            streaming: false,
+            thinkingDone: true,
+            ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
+          };
+        })
       : state.messages,
   };
 }
@@ -387,12 +400,22 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
 
     case "agent_end":
     case "agent_settled": {
+      const now = Date.now();
       const messages = state.activeStream
-        ? state.messages.map((msg) =>
-            msg.id === state.activeStream?.messageId
-              ? { ...msg, streaming: false, thinkingDone: true }
-              : msg,
-          )
+        ? state.messages.map((msg) => {
+            if (msg.id !== state.activeStream?.messageId) return msg;
+            const thinkingDurationMs =
+              msg.thinkingDurationMs ??
+              (msg.thinkingStartedAt !== undefined
+                ? Math.max(0, now - msg.thinkingStartedAt)
+                : undefined);
+            return {
+              ...msg,
+              streaming: false,
+              thinkingDone: true,
+              ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
+            };
+          })
         : state.messages;
       return {
         ...state,
@@ -621,17 +644,29 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
       const nextText = joinIndexedMap(buffer.textByIndex);
       const nextThinking = joinIndexedMap(buffer.thinkingByIndex);
       const nextTools = toolCallsFromBuffer(buffer);
-      const nextMessages = messages.map((msg) =>
-        msg.id === buffer.messageId
-          ? {
-              ...msg,
-              text: nextText,
-              thinking: nextThinking,
-              toolCalls: nextTools,
-              ...(thinkingDone !== undefined ? { thinkingDone } : {}),
-            }
-          : msg,
-      );
+      const now = Date.now();
+      const nextMessages = messages.map((msg) => {
+        if (msg.id !== buffer.messageId) return msg;
+        const thinkingStartedAt =
+          deltaType === "thinking_delta"
+            ? (msg.thinkingStartedAt ?? now)
+            : msg.thinkingStartedAt;
+        const thinkingDurationMs =
+          thinkingDone === true &&
+          msg.thinkingDurationMs === undefined &&
+          thinkingStartedAt !== undefined
+            ? Math.max(0, now - thinkingStartedAt)
+            : msg.thinkingDurationMs;
+        return {
+          ...msg,
+          text: nextText,
+          thinking: nextThinking,
+          toolCalls: nextTools,
+          ...(thinkingDone !== undefined ? { thinkingDone } : {}),
+          ...(thinkingStartedAt !== undefined ? { thinkingStartedAt } : {}),
+          ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
+        };
+      });
 
       return {
         ...state,
@@ -685,21 +720,27 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
       const fallbackText = extractTextFromContent(rawMsg?.content).trim();
       const fallbackThinking = extractThinkingFromContent(rawMsg?.content);
       const explicitTs = rawMsg ? readExplicitTimestamp(rawMsg) : null;
-      const nextMessages = state.messages.map((msg) =>
-        msg.id === buffer.messageId
-          ? {
-              ...msg,
-              text: finalText || msg.text || fallbackText,
-              thinking: finalThinking || msg.thinking || fallbackThinking,
-              toolCalls: finalTools.length > 0 ? finalTools : msg.toolCalls,
-              timestamp: explicitTs ?? msg.timestamp,
-              streaming: false,
-              thinkingDone: true,
-              ...(aborted ? { aborted: true } : {}),
-              ...(errorMessage ? { errorMessage } : {}),
-            }
-          : msg,
-      );
+      const now = Date.now();
+      const nextMessages = state.messages.map((msg) => {
+        if (msg.id !== buffer.messageId) return msg;
+        const thinkingDurationMs =
+          msg.thinkingDurationMs ??
+          (msg.thinkingStartedAt !== undefined
+            ? Math.max(0, now - msg.thinkingStartedAt)
+            : undefined);
+        return {
+          ...msg,
+          text: finalText || msg.text || fallbackText,
+          thinking: finalThinking || msg.thinking || fallbackThinking,
+          toolCalls: finalTools.length > 0 ? finalTools : msg.toolCalls,
+          timestamp: explicitTs ?? msg.timestamp,
+          streaming: false,
+          thinkingDone: true,
+          ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
+          ...(aborted ? { aborted: true } : {}),
+          ...(errorMessage ? { errorMessage } : {}),
+        };
+      });
 
       return {
         ...state,

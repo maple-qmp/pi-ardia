@@ -136,3 +136,38 @@ export function formatToolDuration(durationMs?: number): string {
   if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
   return `${(durationMs / 1000).toFixed(1)}s`;
 }
+
+function sliceSafeUtf16(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return "";
+  let end = Math.min(text.length, maxUnits);
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1);
+    const next = text.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, end);
+}
+
+/** Concise single-line preview of a collapsed thinking trace. */
+export function getThinkingPreview(text: string, maxChars = 72): string {
+  if (!text) return "";
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return "";
+
+  const cleaned = firstLine
+    .replace(/^(?:>\s*)+/, "")
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+    .replace(/[*_`~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleaned) return "";
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${sliceSafeUtf16(cleaned, maxChars - 1)}…`;
+}

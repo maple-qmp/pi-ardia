@@ -22,7 +22,7 @@ import {
   deriveThinkingLevelsFromModel,
   resolveAvailableThinkingLevels,
 } from "../src/sidepanel/lib/thinking-levels.ts";
-import { streamedToolPath, toolSummary } from "../src/sidepanel/lib/tool-summary.ts";
+import { getThinkingPreview, streamedToolPath, toolSummary } from "../src/sidepanel/lib/tool-summary.ts";
 
 test("parseHistoryMessages strips browser context, attaches tool results, and handles errors/aborts", () => {
   const baseTs = 1_700_000_000_000;
@@ -666,4 +666,62 @@ test("shouldShowAssistantFooter and isLastAssistantInTurn handle multi-step, str
     ),
     [false, false, true, false, false, true],
   );
+});
+
+test("getThinkingPreview strips markdown prefixes, collapses whitespace, and preserves surrogate pairs", () => {
+  assert.equal(getThinkingPreview(""), "");
+  assert.equal(getThinkingPreview("   \n\t  "), "");
+  assert.equal(
+    getThinkingPreview("\n## **Analyze** `src/app.ts`\nsecond line"),
+    "Analyze src/app.ts",
+  );
+  assert.equal(
+    getThinkingPreview("> - Check _edge_   cases"),
+    "Check edge cases",
+  );
+  const emojiText = `${"a".repeat(9)}😀${"b".repeat(5)}`;
+  const truncated = getThinkingPreview(emojiText, 11);
+  assert.equal(truncated.endsWith("…"), true);
+  assert.equal(truncated.includes("\uD83D"), false, "must not split UTF-16 surrogate pair");
+  assert.equal(truncated, `${"a".repeat(9)}…`);
+});
+
+test("applyRpcEvent records thinkingStartedAt and computes thinkingDurationMs when thinking finishes", () => {
+  let state = createEmptyChatState();
+  state = applyRpcEvent(state, { type: "message_start", message: { role: "assistant" } });
+  state = applyRpcEvent(state, {
+    type: "message_update",
+    assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "Step 1" },
+  });
+  const mid = state.messages[0]!;
+  assert.equal(typeof mid.thinkingStartedAt, "number");
+  assert.equal(mid.thinkingDurationMs, undefined);
+
+  // Backdate thinkingStartedAt to verify deterministic duration calculation.
+  const startedAt = mid.thinkingStartedAt! - 1250;
+  state = {
+    ...state,
+    messages: [{ ...mid, thinkingStartedAt: startedAt }],
+  };
+
+  state = applyRpcEvent(state, {
+    type: "message_update",
+    assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "Step 1" },
+  });
+  const done = state.messages[0]!;
+  assert.equal(done.thinkingDone, true);
+  assert.equal(typeof done.thinkingDurationMs, "number");
+  assert.ok(done.thinkingDurationMs! >= 1250);
+
+  // Duration must not be overwritten by subsequent text deltas or message_end.
+  const settledDuration = done.thinkingDurationMs;
+  state = applyRpcEvent(state, {
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Answer" },
+  });
+  state = applyRpcEvent(state, {
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "Answer" }] },
+  });
+  assert.equal(state.messages[0]!.thinkingDurationMs, settledDuration);
 });

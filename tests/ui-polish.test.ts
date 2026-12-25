@@ -698,3 +698,96 @@ test("Header session delete confirmation reducer and SessionDeleteControls rende
   assert.match(confirmEn, />Confirm</);
   assert.match(confirmEn, /aria-label="Cancel"/);
 });
+
+test("ThinkingBlock and ToolCallCard render cohesive collapsible cards with preview, duration, and status badges", async (t) => {
+  const cacheRoot = resolve("node_modules/.cache");
+  mkdirSync(cacheRoot, { recursive: true });
+  const dir = mkdtempSync(join(cacheRoot, "pi-ardia-cards-polish-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const { MessageList } = await bundleAndImport<MessageListModule>(
+    dir,
+    "src/sidepanel/components/MessageList.tsx",
+    "message-list-cards",
+  );
+
+  const now = new Date(2026, 11, 25, 11, 0, 0).getTime();
+  const html = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "cards-1",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Check files",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now,
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "Done.",
+          thinking: "## **Plan**: inspect `src/main.ts`\nmore details",
+          thinkingDone: true,
+          thinkingDurationMs: 2400,
+          toolCalls: [
+            {
+              id: "t-run",
+              name: "bash",
+              args: '{"command":"npm test"}',
+              status: "running",
+            },
+            {
+              id: "t-err",
+              name: "read",
+              args: '{"path":"missing.ts"}',
+              status: "error",
+              output: "ENOENT",
+              durationMs: 18,
+            },
+          ],
+          timestamp: now + 1000,
+          streaming: false,
+        },
+        {
+          id: "a2",
+          role: "assistant",
+          text: "",
+          thinking: "",
+          aborted: true,
+          toolCalls: [
+            {
+              id: "t-abort",
+              name: "bash",
+              args: '{"command":"sleep 99"}',
+              status: "running",
+            },
+          ],
+          timestamp: now + 2000,
+          streaming: false,
+        },
+      ],
+      locale: "zh-CN",
+      hideThinkingBlock: false,
+      composerUnlocked: true,
+      isStreaming: false,
+    }),
+  );
+
+  assert.ok(html.includes('data-slot="thinking-card"'));
+  assert.ok(html.includes("Plan: inspect src/main.ts"), "collapsed thinking card shows concise preview");
+  assert.ok(html.includes("2.4s"), "thinking card shows formatted duration");
+
+  assert.ok(html.includes('data-slot="tool-call-card"'));
+  assert.ok(html.includes("执行中…"), "running tool card shows running status badge");
+  assert.ok(html.includes("失败"), "errored tool card shows error status badge");
+  assert.ok(html.includes("18ms"), "settled tool card shows duration");
+  assert.ok(html.includes("已中止"), "aborted tool card shows stopped status instead of spinner");
+  // All tool cards start collapsed.
+  const toolCardChunks = html.split('data-slot="tool-call-card"').slice(1);
+  assert.equal(toolCardChunks.length, 3);
+  for (const chunk of toolCardChunks) {
+    assert.ok(chunk.includes('data-state="closed"'));
+  }
+});
