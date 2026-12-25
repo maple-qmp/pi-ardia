@@ -11,6 +11,8 @@ import {
   branchSessionInPlace,
   clearSessionInfoCache,
   createBranchedSessionFile,
+  getSessionInfo,
+  listSessions,
   readSessionSummary,
 } from "../src/bridge/sessions.ts";
 import type { LocaleId, SessionInfo } from "../src/shared/protocol.ts";
@@ -215,6 +217,29 @@ test("parseSkillBlocks guards code fences, inline backticks, nested fences, inli
   ]) {
     assert.deepEqual(parseSkillBlocks(invalid), { skills: [], userText: invalid });
   }
+});
+
+test("parseSkillBlocks resets fallbackCloseIdx after a closed nested fence before a later unclosed fence", () => {
+  const body = [
+    "Example:",
+    "```xml",
+    '<skill name="demo">',
+    "x",
+    "</skill>",
+    "```",
+    "More text with unclosed fence:",
+    "```js",
+    "const a = 1;",
+  ].join("\n");
+  const message = `<skill name="ardia" location="/p/SKILL.md">\n${body}\n</skill>\n\nPlease summarize.`;
+
+  const parsed = parseSkillBlocks(message);
+  assert.equal(parsed.skills.length, 1);
+  assert.equal(parsed.skills[0]?.name, "ardia");
+  assert.equal(parsed.skills[0]?.content, body);
+  assert.equal(parsed.userText, "Please summarize.");
+  assert.equal(isOptimisticSkillMatch("/skill:ardia Please summarize.", message), true);
+  assert.equal(summarizeUserMessageText(message), "/skill:ardia Please summarize.");
 });
 
 test("optimistic deduplication matches expanded skill message_start and preserves parity with parseHistoryMessages", () => {
@@ -445,6 +470,45 @@ test("downstream consumers summarize skill blocks for scroll anchors, branching,
 
   const forked = createBranchedSessionFile(file, "u1", "before", root);
   assert.equal(forked.text, "/skill:ardia 总结页面");
+
+  // Multi-block array content in SessionInfo.firstMessage joins with \n and summarizes skill blocks.
+  const multiBlockDir = join(root, "-repo");
+  mkdirSync(multiBlockDir, { recursive: true });
+  const multiBlockFile = join(multiBlockDir, "multi-block-skill.jsonl");
+  writeFileSync(
+    multiBlockFile,
+    [
+      JSON.stringify({ type: "session", version: 3, id: "skill-multi", cwd: "/repo", timestamp: "2026-12-25T00:00:00.000Z" }),
+      JSON.stringify({
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-25T00:00:01.000Z",
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: ARDIA_EXPANDED },
+            { type: "text", text: "总结这个页面" },
+            {
+              type: "text",
+              text: "<pi-ardia-browser-context>\nurl: https://example.com\n</pi-ardia-browser-context>",
+            },
+          ],
+        },
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+
+  const info = getSessionInfo(multiBlockFile, root);
+  assert.equal(info.firstMessage, "/skill:ardia 总结这个页面");
+  assert.equal(info.firstMessage?.includes("SECRET_SKILL_BODY"), false);
+  assert.equal(info.firstMessage?.includes("<skill"), false);
+  assert.equal(info.firstMessage?.includes("pi-ardia-browser-context"), false);
+
+  const listed = listSessions(root, "/repo");
+  const listedMulti = listed.find((s) => s.id === "skill-multi");
+  assert.equal(listedMulti?.firstMessage, "/skill:ardia 总结这个页面");
 });
 
 test("MessageList, UserSkillBlocks, and Header collapse skill blocks by default, expand on demand, localize, and ignore fenced literals", async (t) => {

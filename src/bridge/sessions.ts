@@ -783,12 +783,22 @@ export function readSessionSummary(
 }
 
 function userText(content: unknown): string {
-  if (typeof content === "string") return content.trim();
+  if (typeof content === "string") {
+    return summarizeUserMessageText(content).trim();
+  }
   if (Array.isArray(content)) {
-    return content
-      .map((b) => (b as { type?: string; text?: string }).text ?? "")
-      .join(" ")
-      .trim();
+    const parts: string[] = [];
+    for (const item of content) {
+      if (typeof item === "string") {
+        if (item) parts.push(item);
+        continue;
+      }
+      const block = item as { type?: unknown; text?: unknown } | null;
+      if (block && typeof block === "object" && typeof block.text === "string" && block.text) {
+        parts.push(block.text);
+      }
+    }
+    return summarizeUserMessageText(parts.join("\n")).trim();
   }
   return "";
 }

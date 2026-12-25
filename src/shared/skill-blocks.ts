@@ -92,6 +92,8 @@ function findSkillCloseIndex(lines: readonly string[], openIdx: number): number 
     if (innerFence !== null) {
       if (isFenceClose(line, innerFence)) {
         innerFence = null;
+        // Any </skill> inside a properly closed fence was a literal example, not a fallback close.
+        fallbackCloseIdx = -1;
       } else if (fallbackCloseIdx < 0 && SKILL_CLOSE_LINE_RE.test(line)) {
         fallbackCloseIdx = i;
       }
