@@ -1,6 +1,7 @@
 // Pure helpers for the left scroll anchor rail and non-yanking streaming auto-scroll.
 
 import { stripBrowserContext } from "../../shared/context-engine.ts";
+import { summarizeUserMessageText } from "../../shared/skill-blocks.ts";
 import type { ChatMessage } from "./chat-state.ts";
 
 export interface ScrollAnchorNode {
@@ -35,8 +36,10 @@ function sliceSafeUtf16(text: string, maxUnits: number): string {
   return text.slice(0, end);
 }
 
-function formatPreview(raw: string, maxChars = 48): string {
-  const cleaned = stripBrowserContext(raw).replace(/\s+/g, " ").trim();
+function formatPreview(raw: string, isUser = false, maxChars = 48): string {
+  const cleaned = (isUser ? summarizeUserMessageText(raw) : stripBrowserContext(raw))
+    .replace(/\s+/g, " ")
+    .trim();
   if (!cleaned) return "";
   if (cleaned.length <= maxChars) return cleaned;
   return `${sliceSafeUtf16(cleaned, maxChars - 1)}…`;
@@ -58,7 +61,7 @@ export function buildScrollAnchorNodes(
       current = {
         index: nodes.length,
         messageId: msg.id,
-        preview: formatPreview(msg.text),
+        preview: formatPreview(msg.text, true),
         toolCount: 0,
       };
       nodes.push(current);
@@ -69,7 +72,7 @@ export function buildScrollAnchorNodes(
         current = {
           index: nodes.length,
           messageId: msg.id,
-          preview: formatPreview(msg.text || msg.thinking),
+          preview: formatPreview(msg.text || msg.thinking, false),
           toolCount: msg.toolCalls.length,
         };
         nodes.push(current);

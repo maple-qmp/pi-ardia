@@ -26,7 +26,7 @@ import type {
   SessionReferenceSummary,
 } from "../shared/protocol.ts";
 import { compactHistoryEntry } from "../shared/agent-stop.ts";
-import { stripBrowserContext } from "../shared/context-engine.ts";
+import { summarizeUserMessageText } from "../shared/skill-blocks.ts";
 import { samePath, isWindowsPath } from "../shared/paths.ts";
 import { createJsonlParser } from "./jsonl.ts";
 
@@ -471,7 +471,7 @@ function shortenSummaryText(text: string, maxChars: number): string {
 
 function extractSummaryText(content: unknown, isUser: boolean): string {
   if (typeof content === "string") {
-    return isUser ? stripBrowserContext(content) : content.trim();
+    return isUser ? summarizeUserMessageText(content) : content.trim();
   }
   if (!Array.isArray(content)) return "";
   const parts: string[] = [];
@@ -487,7 +487,7 @@ function extractSummaryText(content: unknown, isUser: boolean): string {
   }
   if (hasImage) parts.push("[image]");
   const joined = parts.join("\n").trim();
-  return isUser ? stripBrowserContext(joined) : joined;
+  return isUser ? summarizeUserMessageText(joined) : joined;
 }
 
 function clampSummaryOption(
@@ -783,12 +783,22 @@ export function readSessionSummary(
 }
 
 function userText(content: unknown): string {
-  if (typeof content === "string") return content.trim();
+  if (typeof content === "string") {
+    return summarizeUserMessageText(content).trim();
+  }
   if (Array.isArray(content)) {
-    return content
-      .map((b) => (b as { type?: string; text?: string }).text ?? "")
-      .join(" ")
-      .trim();
+    const parts: string[] = [];
+    for (const item of content) {
+      if (typeof item === "string") {
+        if (item) parts.push(item);
+        continue;
+      }
+      const block = item as { type?: unknown; text?: unknown } | null;
+      if (block && typeof block === "object" && typeof block.text === "string" && block.text) {
+        parts.push(block.text);
+      }
+    }
+    return summarizeUserMessageText(parts.join("\n")).trim();
   }
   return "";
 }
@@ -883,7 +893,7 @@ function extractUserEntryText(entry: Record<string, unknown>): string | undefine
     }
     raw = parts.join("\n").trim();
   }
-  const stripped = stripBrowserContext(raw).trim();
+  const stripped = summarizeUserMessageText(raw).trim();
   return stripped || undefined;
 }
 

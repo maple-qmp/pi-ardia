@@ -11,6 +11,10 @@ import {
   Square,
 } from "lucide-react";
 import { stripBrowserContext } from "../../shared/context-engine.ts";
+import {
+  formatSkillInvocationSummary,
+  parseSkillBlocks,
+} from "../../shared/skill-blocks.ts";
 import type { LocaleId } from "../../shared/protocol.ts";
 import type {
   ChatMessage,
@@ -38,6 +42,7 @@ import { ScrollAnchorRail } from "./ScrollAnchorRail.tsx";
 import { ThinkingBlock } from "./ThinkingBlock.tsx";
 import { ToolCallCard } from "./ToolCallCard.tsx";
 import { TurnExecutionGroup } from "./TurnExecutionGroup.tsx";
+import { UserSkillBlocks } from "./UserSkillBlocks.tsx";
 import { Bubble, BubbleContent } from "./ui/bubble.tsx";
 import { Message, MessageContent, MessageFooter } from "./ui/message.tsx";
 import {
@@ -422,6 +427,11 @@ export function MessageList({
 
                   if (msg.role === "user") {
                     const cleanText = stripBrowserContext(msg.text);
+                    const parsedSkills = parseSkillBlocks(cleanText);
+                    const hasSkills = parsedSkills.skills.length > 0;
+                    const copyText = hasSkills
+                      ? formatSkillInvocationSummary(parsedSkills)
+                      : cleanText;
                     const ts = formatMessageTimestamp(msg.timestamp);
                     const editable =
                       Boolean(onEditFromHere) &&
@@ -451,11 +461,23 @@ export function MessageList({
                       >
                         <Message align="end">
                           <MessageContent className="gap-1">
-                            <Bubble align="end" variant="secondary">
-                              <BubbleContent className="whitespace-pre-wrap rounded-2xl rounded-br-md border-border/60 text-[13.5px] shadow-2xs">
-                                {cleanText}
-                              </BubbleContent>
-                            </Bubble>
+                            {hasSkills ? (
+                              <Bubble align="end" variant="secondary" className="max-w-[88%]">
+                                <BubbleContent className="flex flex-col gap-2 rounded-2xl rounded-br-md border-border/60 text-[13.5px] shadow-2xs">
+                                  <UserSkillBlocks
+                                    skills={parsedSkills.skills}
+                                    userText={parsedSkills.userText}
+                                    locale={locale}
+                                  />
+                                </BubbleContent>
+                              </Bubble>
+                            ) : (
+                              <Bubble align="end" variant="secondary">
+                                <BubbleContent className="whitespace-pre-wrap rounded-2xl rounded-br-md border-border/60 text-[13.5px] shadow-2xs">
+                                  {cleanText}
+                                </BubbleContent>
+                              </Bubble>
+                            )}
                             <MessageFooter
                               className={cn(
                                 "gap-1.5 px-1 text-[10.5px] font-normal text-muted-foreground/75 transition-opacity",
@@ -475,7 +497,7 @@ export function MessageList({
                               <div className="flex shrink-0 items-center gap-0.5">
                                 <button
                                   type="button"
-                                  onClick={() => void handleCopy(msg.id, cleanText)}
+                                  onClick={() => void handleCopy(msg.id, copyText)}
                                   className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground cursor-pointer"
                                   aria-label={t(locale, "copyMessage")}
                                   title={isCopied ? t(locale, "copied") : t(locale, "copy")}

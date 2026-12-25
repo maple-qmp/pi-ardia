@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { BrowserContextEngine } from "../shared/context-engine.ts";
+import { summarizeUserMessageText } from "../shared/skill-blocks.ts";
 import type {
   LocaleId,
   SessionReferenceSummary,
@@ -126,7 +127,10 @@ export function App() {
       setInlineNotice(null);
       const res = await client.editFromHere(messageId);
       if (res.ok) {
-        const prefill = (res.prefillText ?? target?.text ?? "").trim();
+        const prefill = (
+          res.prefillText ??
+          (target?.text ? summarizeUserMessageText(target.text) : "")
+        ).trim();
         if (prefill) {
           draftSeqRef.current += 1;
           setDraftRequest({ id: draftSeqRef.current, text: prefill });
@@ -139,7 +143,7 @@ export function App() {
           setInlineNotice(t(locale, "branchRollbackDesyncNotice"));
           return;
         }
-        const fallback = (target?.text ?? "").trim();
+        const fallback = (target?.text ? summarizeUserMessageText(target.text) : "").trim();
         if (fallback) {
           draftSeqRef.current += 1;
           setDraftRequest({ id: draftSeqRef.current, text: fallback });
