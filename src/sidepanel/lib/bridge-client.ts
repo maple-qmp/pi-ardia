@@ -25,6 +25,8 @@ import {
   type RpcEvent,
   type SessionInfo,
   type SessionListResult,
+  type SlashCommandDescriptor,
+  type SlashCommandSource,
   type ThemePreference,
   type ThinkingSettings,
   type UserConfig,
@@ -96,6 +98,8 @@ export interface BridgeSnapshot {
   workspace: string | null;
   currentModel: ModelDescriptor | null;
   availableModels: ModelDescriptor[];
+  availableCommands: SlashCommandDescriptor[];
+  commandsLoaded: boolean;
   thinkingLevel: string;
   availableThinkingLevels: string[];
   hideThinkingBlock: boolean;
@@ -169,6 +173,27 @@ function parseModelDescriptor(raw: unknown): ModelDescriptor | null {
   };
 }
 
+function parseSlashCommandDescriptor(raw: unknown): SlashCommandDescriptor | null {
+  const item = asRecord(raw);
+  if (!item || typeof item.name !== "string") return null;
+  const name = item.name.trim().replace(/^\/+/, "");
+  if (!name) return null;
+  const rawSource = typeof item.source === "string" ? item.source.toLowerCase() : "";
+  const source: SlashCommandSource =
+    rawSource === "prompt" || rawSource === "skill" || rawSource === "extension"
+      ? rawSource
+      : "extension";
+  const description =
+    typeof item.description === "string" && item.description.trim()
+      ? item.description.trim()
+      : undefined;
+  return {
+    name,
+    ...(description ? { description } : {}),
+    source,
+  };
+}
+
 export class BridgeClient {
   private readonly serverUrl: string;
   private readonly extensionId?: string;
@@ -207,6 +232,8 @@ export class BridgeClient {
     workspace: null,
     currentModel: null,
     availableModels: [],
+    availableCommands: [],
+    commandsLoaded: false,
     thinkingLevel: "",
     availableThinkingLevels: [],
     hideThinkingBlock: false,
@@ -709,6 +736,25 @@ export class BridgeClient {
           }
         })
         .catch(() => {}),
+      this.sendRpc(rpc.getCommands())
+        .then((res) => {
+          if (!this.isEpochCurrent(epoch)) return;
+          const rawCommands = asRecord(res.data)?.commands;
+          if (res.success && Array.isArray(rawCommands)) {
+            this.update({
+              availableCommands: rawCommands
+                .map((c) => parseSlashCommandDescriptor(c))
+                .filter((c): c is SlashCommandDescriptor => c !== null),
+              commandsLoaded: true,
+            });
+          } else {
+            this.update({ commandsLoaded: true });
+          }
+        })
+        .catch(() => {
+          if (!this.isEpochCurrent(epoch)) return;
+          this.update({ commandsLoaded: true });
+        }),
       this.sendRpc(rpc.getAvailableThinkingLevels())
         .then((res) => {
           if (!this.isEpochCurrent(epoch)) return;
@@ -876,6 +922,38 @@ export class BridgeClient {
       await this.sendRpc(rpc.abort());
     } catch {
       // Ignore abort errors when socket is closing.
+    }
+  }
+
+  async compactSession(): Promise<{ ok: boolean; error?: string }> {
+    if (this.snapshot.phase !== "connected") {
+      return { ok: false, error: "Not connected." };
+    }
+    try {
+      const res = await this.sendRpc(rpc.compact());
+      if (res.success === true) return { ok: true };
+      return {
+        ok: false,
+        error:
+          typeof res.error === "string" && res.error.trim()
+            ? res.error
+            : "Compact failed",
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async restartPi(): Promise<boolean> {
+    if (this.snapshot.phase !== "connected") return false;
+    try {
+      const res = await this.sendIde({ type: "restartPi" });
+      return res.ok === true;
+    } catch {
+      return false;
     }
   }
 

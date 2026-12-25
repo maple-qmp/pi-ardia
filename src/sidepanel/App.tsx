@@ -12,6 +12,7 @@ import { useTheme } from "./hooks/useTheme.ts";
 import { BridgeClient, type BridgeSnapshot } from "./lib/bridge-client.ts";
 import { detectInitialLocale, normalizeLocale, t } from "./lib/i18n.ts";
 import { findPrecedingUserMessage } from "./lib/message-actions.ts";
+import type { FrontendQuickCommandId } from "./lib/slash-commands.ts";
 
 const LOCALE_STORAGE_KEY = "pi_ardia_locale";
 
@@ -170,6 +171,32 @@ export function App() {
     [client],
   );
 
+  const handleExecuteQuickCommand = useCallback(
+    async (command: FrontendQuickCommandId) => {
+      setInlineNotice(null);
+      if (command === "new") {
+        await client.newSession();
+        return;
+      }
+      if (command === "compact") {
+        const res = await client.compactSession();
+        setInlineNotice(
+          res.ok
+            ? t(locale, "compactDoneNotice")
+            : t(locale, "compactFailedNotice", { error: res.error ?? "unknown" }),
+        );
+        return;
+      }
+      if (command === "reload") {
+        const ok = await client.restartPi();
+        setInlineNotice(
+          ok ? t(locale, "reloadDoneNotice") : t(locale, "reloadFailedNotice"),
+        );
+      }
+    },
+    [client, locale],
+  );
+
   const isCurrentEmpty = snapshot.chat.messages.length === 0;
 
   return (
@@ -255,11 +282,14 @@ export function App() {
           availableModels={snapshot.availableModels}
           thinkingLevel={snapshot.thinkingLevel}
           availableThinkingLevels={snapshot.availableThinkingLevels}
+          availableCommands={snapshot.availableCommands}
+          commandsLoaded={snapshot.commandsLoaded}
           onToggleSharePage={setSharePage}
           onSend={handleSend}
           onAbort={() => void client.abort()}
           onSelectModel={(model) => void client.setModel(model)}
           onSelectThinkingLevel={(level) => void client.setThinkingLevel(level)}
+          onExecuteQuickCommand={handleExecuteQuickCommand}
           draftRequest={draftRequest}
           inlineNotice={inlineNotice}
           onDismissNotice={() => setInlineNotice(null)}

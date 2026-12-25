@@ -113,6 +113,17 @@ function replyStandardBootstrap(ws: FakeWebSocket, sessionId = "sess-1"): void {
             data: { levels: ["off", "low", "medium", "high"] },
           },
         });
+      } else if (type === "get_commands") {
+        ws.emitFrame({
+          channel: "rpc",
+          payload: {
+            type: "response",
+            command: type,
+            id,
+            success: true,
+            data: { commands: [] },
+          },
+        });
       }
     } else if (frame.channel === "ide") {
       ws.emitFrame({
@@ -1343,6 +1354,99 @@ test("BridgeClient.sendPrompt commits BrowserContextEngine fingerprint only on R
   ws.emitClose(1006, "network drop");
   assert.equal(await p4, false);
   assert.equal(engine.getFingerprint().lastUrl, "https://example.com/guide");
+
+  client.dispose();
+});
+
+test("BridgeClient loads get_commands, handles compactSession, and sends restartPi", async () => {
+  const sockets: FakeWebSocket[] = [];
+  const client = new BridgeClient({
+    storage: new MemoryStorage(),
+    ensureBridge: async () => ({
+      url: "http://127.0.0.1:7362",
+      wsUrl: "ws://127.0.0.1:7362?token=tok",
+      port: 7362,
+      started: true,
+    }),
+    createWebSocket: (url) => {
+      const ws = new FakeWebSocket(url);
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  await client.connect();
+  const ws = sockets[0]!;
+  ws.emitOpen();
+  await flushMicrotasks();
+  // Reply get_state
+  const stateReq = ws.sent.find((f) => f.channel === "rpc" && f.payload.type === "get_state")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "response", command: "get_state", id: stateReq.payload.id, success: true, data: { sessionId: "s-cmd" } },
+  });
+  await flushMicrotasks();
+  // Reply get_messages
+  const msgReq = ws.sent.find((f) => f.channel === "rpc" && f.payload.type === "get_messages")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "response", command: "get_messages", id: msgReq.payload.id, success: true, data: { messages: [] } },
+  });
+  await flushMicrotasks();
+
+  // Answer metadata requests with custom get_commands payload.
+  for (const frame of ws.sent) {
+    if (frame.channel === "rpc" && frame.payload.type === "get_commands") {
+      ws.emitFrame({
+        channel: "rpc",
+        payload: {
+          type: "response",
+          command: "get_commands",
+          id: frame.payload.id,
+          success: true,
+          data: {
+            commands: [
+              { name: "/review", description: "Review diff", source: "extension" },
+              { name: "skill:tdd", description: "Run TDD", source: "skill" },
+              { name: "summarize", description: "Summary template", source: "prompt" },
+              { bad: true },
+            ],
+          },
+        },
+      });
+    } else if (frame.channel === "rpc" && (frame.payload.type === "get_available_models" || frame.payload.type === "get_available_thinking_levels")) {
+      ws.emitFrame({
+        channel: "rpc",
+        payload: { type: "response", command: frame.payload.type, id: frame.payload.id, success: true, data: {} },
+      });
+    } else if (frame.channel === "ide") {
+      ws.emitFrame({ channel: "ide", payload: { id: frame.payload.id, ok: true, data: {} } });
+    }
+  }
+  await flushMicrotasks();
+
+  const snap = client.getSnapshot();
+  assert.equal(snap.commandsLoaded, true);
+  assert.deepEqual(snap.availableCommands, [
+    { name: "review", description: "Review diff", source: "extension" },
+    { name: "skill:tdd", description: "Run TDD", source: "skill" },
+    { name: "summarize", description: "Summary template", source: "prompt" },
+  ]);
+
+  // compactSession
+  const compactPromise = client.compactSession();
+  const compactReq = ws.sent.filter((f) => f.channel === "rpc" && f.payload.type === "compact").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "response", command: "compact", id: compactReq.payload.id, success: true, data: {} },
+  });
+  assert.deepEqual(await compactPromise, { ok: true });
+
+  // restartPi
+  const restartPromise = client.restartPi();
+  const restartReq = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "restartPi").at(-1)!;
+  ws.emitFrame({ channel: "ide", payload: { id: restartReq.payload.id, ok: true } });
+  assert.equal(await restartPromise, true);
 
   client.dispose();
 });

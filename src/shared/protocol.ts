@@ -135,6 +135,14 @@ export const rpc = {
 export type ThemePreference = "light" | "dark" | "system";
 export type LocaleId = "zh-CN" | "en";
 
+export type SlashCommandSource = "extension" | "prompt" | "skill" | "builtin";
+
+export interface SlashCommandDescriptor {
+  name: string;
+  description?: string;
+  source: SlashCommandSource;
+}
+
 export interface UserConfig {
   theme: ThemePreference;
   locale?: LocaleId;

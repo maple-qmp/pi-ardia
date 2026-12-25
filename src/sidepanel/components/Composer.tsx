@@ -11,9 +11,23 @@ import {
   X,
 } from "lucide-react";
 import { joinBrowserSelectionText } from "../../shared/browser-context.ts";
-import type { BrowserPageContext, LocaleId } from "../../shared/protocol.ts";
+import type {
+  BrowserPageContext,
+  LocaleId,
+  SlashCommandDescriptor,
+  SlashCommandSource,
+} from "../../shared/protocol.ts";
 import type { ConnectionPhase, ModelDescriptor } from "../lib/bridge-client.ts";
-import { t, translateThinkingLevel } from "../lib/i18n.ts";
+import { resolveComposerKeyAction, showCompletionMenu } from "../lib/composer-keys.ts";
+import { t, translateThinkingLevel, type I18nKey } from "../lib/i18n.ts";
+import {
+  applySlashCompletion,
+  extractSlashQuery,
+  filterSlashCommands,
+  matchFrontendQuickCommand,
+  mergeSlashCommands,
+  type FrontendQuickCommandId,
+} from "../lib/slash-commands.ts";
 import { isSafeFaviconUrl } from "../lib/url-safety.ts";
 import { cn } from "../lib/utils.ts";
 import {
@@ -42,15 +56,26 @@ export interface ComposerProps {
   availableModels: ModelDescriptor[];
   thinkingLevel: string;
   availableThinkingLevels: string[];
+  availableCommands?: SlashCommandDescriptor[];
+  commandsLoaded?: boolean;
+  initialDraft?: string;
   onToggleSharePage: (enabled: boolean) => void;
   onSend: (text: string) => void;
   onAbort: () => void;
   onSelectModel: (model: ModelDescriptor) => void;
   onSelectThinkingLevel: (level: string) => void;
+  onExecuteQuickCommand?: (command: FrontendQuickCommandId) => Promise<void> | void;
   draftRequest?: { id: number; text: string } | null;
   inlineNotice?: string | null;
   onDismissNotice?: () => void;
 }
+
+const SLASH_SOURCE_KEYS: Record<SlashCommandSource, I18nKey> = {
+  extension: "slashSourceExtension",
+  prompt: "slashSourcePrompt",
+  skill: "slashSourceSkill",
+  builtin: "slashSourceBuiltin",
+};
 
 export function Composer({
   locale,
@@ -63,20 +88,29 @@ export function Composer({
   availableModels,
   thinkingLevel,
   availableThinkingLevels,
+  availableCommands = [],
+  commandsLoaded = true,
+  initialDraft = "",
   onToggleSharePage,
   onSend,
   onAbort,
   onSelectModel,
   onSelectThinkingLevel,
+  onExecuteQuickCommand,
   draftRequest,
   inlineNotice,
   onDismissNotice,
 }: ComposerProps) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
+  const [caretPos, setCaretPos] = useState(initialDraft.length);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const [faviconFailed, setFaviconFailed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const slashMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastCompositionEndRef = useRef(0);
 
   useEffect(() => {
     setFaviconFailed(false);
@@ -96,8 +130,47 @@ export function Composer({
   useEffect(() => {
     if (!draftRequest) return;
     setDraft(draftRequest.text);
+    setCaretPos(draftRequest.text.length);
+    setSlashDismissedFor(null);
     textareaRef.current?.focus();
   }, [draftRequest]);
+
+  const mergedCommands = useMemo(
+    () => mergeSlashCommands(availableCommands, locale),
+    [availableCommands, locale],
+  );
+
+  const slashMatch = useMemo(
+    () => (composerUnlocked ? extractSlashQuery(draft, caretPos) : null),
+    [caretPos, composerUnlocked, draft],
+  );
+
+  const filteredSlashCommands = useMemo(
+    () => (slashMatch ? filterSlashCommands(mergedCommands, slashMatch.query) : []),
+    [mergedCommands, slashMatch],
+  );
+
+  const slashMenuOpen = Boolean(
+    slashMatch &&
+      slashDismissedFor !== draft &&
+      showCompletionMenu(
+        slashMatch.query,
+        filteredSlashCommands.length,
+        !commandsLoaded,
+      ),
+  );
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashMatch?.query]);
+
+  useEffect(() => {
+    if (!slashMenuOpen) return;
+    const active = slashMenuRef.current?.querySelector<HTMLElement>(
+      `[data-slash-index="${slashIndex}"]`,
+    );
+    active?.scrollIntoView({ block: "nearest" });
+  }, [slashIndex, slashMenuOpen]);
 
   const selectionText = useMemo(() => {
     if (!pageContext?.ranges?.length) return "";
@@ -127,22 +200,85 @@ export function Composer({
           ? t(locale, "placeholderConnecting")
           : t(locale, "placeholder");
 
-  const handleSubmit = () => {
-    if (!canSend) return;
-    const text = draft.trim();
+  const submitText = (rawText: string) => {
+    const text = rawText.trim();
+    if (!composerUnlocked || isStreaming || !text) return;
     setDraft("");
+    setCaretPos(0);
+    setSlashDismissedFor(null);
+    const quick = matchFrontendQuickCommand(text, availableCommands);
+    if (quick && onExecuteQuickCommand) {
+      void onExecuteQuickCommand(quick);
+      return;
+    }
     onSend(text);
   };
 
+  const handleSubmit = () => {
+    if (!canSend) return;
+    submitText(draft);
+  };
+
+  const applySelectedSlash = (index: number) => {
+    const command = filteredSlashCommands[index];
+    if (!command || !slashMatch) return;
+    const { nextDraft, nextCaret } = applySlashCompletion(draft, slashMatch, command);
+    setDraft(nextDraft);
+    setCaretPos(nextCaret);
+    setSlashDismissedFor(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229
-    ) {
-      event.preventDefault();
-      handleSubmit();
+    const action = resolveComposerKeyAction(
+      {
+        key: event.key,
+        shiftKey: event.shiftKey,
+        isComposing: event.nativeEvent.isComposing,
+        keyCode: event.keyCode,
+      },
+      {
+        now: Date.now(),
+        lastCompositionEndAt: lastCompositionEndRef.current,
+        isStreaming,
+        slash: {
+          open: slashMenuOpen,
+          index: Math.min(slashIndex, Math.max(0, filteredSlashCommands.length - 1)),
+          items: filteredSlashCommands,
+        },
+        hash: { open: false, index: 0, items: [] },
+        value: draft,
+      },
+    );
+
+    if (action.type === "native") return;
+    event.preventDefault();
+
+    switch (action.type) {
+      case "prevent":
+        return;
+      case "selectSlash":
+        setSlashIndex(action.index);
+        return;
+      case "closeSlash":
+        setSlashDismissedFor(draft);
+        return;
+      case "applySlash":
+        applySelectedSlash(action.index);
+        return;
+      case "sendSlash": {
+        const command = filteredSlashCommands[action.index];
+        submitText(command ? `/${command.name}` : draft);
+        return;
+      }
+      case "send":
+        handleSubmit();
+        return;
     }
   };
 
@@ -179,7 +315,57 @@ export function Composer({
         </div>
       )}
 
-      <InputGroup className="overflow-hidden rounded-2xl border-border bg-card shadow-sm">
+      <div className="relative">
+        {slashMenuOpen && (
+          <div
+            ref={slashMenuRef}
+            data-slot="slash-command-menu"
+            role="listbox"
+            aria-label={t(locale, "slashMenuLabel")}
+            className="absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-56 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-md"
+          >
+            {!commandsLoaded && filteredSlashCommands.length === 0 ? (
+              <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                {t(locale, "slashLoading")}
+              </div>
+            ) : (
+              filteredSlashCommands.map((command, idx) => {
+                const selected = idx === slashIndex;
+                return (
+                  <button
+                    key={`${command.source}:${command.name}`}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    data-slash-index={idx}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                    }}
+                    onClick={() => applySelectedSlash(idx)}
+                    onMouseEnter={() => setSlashIndex(idx)}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent cursor-pointer",
+                      selected && "bg-accent text-accent-foreground",
+                    )}
+                  >
+                    <span className="shrink-0 font-mono font-medium text-foreground">
+                      /{command.name}
+                    </span>
+                    {command.description && (
+                      <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+                        {command.description}
+                      </span>
+                    )}
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                      {t(locale, SLASH_SOURCE_KEYS[command.source])}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+        <InputGroup className="overflow-hidden rounded-2xl border-border bg-card shadow-sm">
         {pageContext && sharePage && (
           <InputGroupAddon
             align="block-start"
@@ -245,7 +431,20 @@ export function Composer({
           rows={2}
           value={draft}
           disabled={inputDisabled}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            const nextVal = e.target.value;
+            setDraft(nextVal);
+            setCaretPos(e.target.selectionStart ?? nextVal.length);
+            if (slashDismissedFor !== null && nextVal !== slashDismissedFor) {
+              setSlashDismissedFor(null);
+            }
+          }}
+          onSelect={(e) => {
+            setCaretPos(e.currentTarget.selectionStart ?? draft.length);
+          }}
+          onCompositionEnd={() => {
+            lastCompositionEndRef.current = Date.now();
+          }}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
         />
@@ -419,7 +618,8 @@ export function Composer({
             </Tooltip>
           )}
         </InputGroupAddon>
-      </InputGroup>
+        </InputGroup>
+      </div>
     </div>
   );
 }
