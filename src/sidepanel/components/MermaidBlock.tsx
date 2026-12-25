@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -76,6 +76,8 @@ export function MermaidZoomModal({
   const modalRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const svgHostRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const previousActive =
@@ -88,7 +90,7 @@ export function MermaidZoomModal({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key === "Tab" && modalRef.current) {
@@ -122,7 +124,7 @@ export function MermaidZoomModal({
         previousActive.focus();
       }
     };
-  }, [onClose]);
+  }, []);
 
   const dims = useMemo(() => parseSvgDimensions(svg), [svg]);
   const zoomPercent = Math.round(zoomScale * 100);
@@ -482,6 +484,10 @@ export const MermaidBlock = memo(function MermaidBlock({
     void runnerRef.current?.sync({ code, isClosed, streaming, theme });
   }, [code, isClosed, streaming, theme]);
 
+  const handleCloseZoom = useCallback(() => {
+    dispatch({ type: "close_zoom" });
+  }, []);
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(code.replace(/\n$/, ""));
@@ -510,7 +516,7 @@ export const MermaidBlock = memo(function MermaidBlock({
           })
         }
         onOpenZoom={() => dispatch({ type: "open_zoom" })}
-        onCloseZoom={() => dispatch({ type: "close_zoom" })}
+        onCloseZoom={handleCloseZoom}
         onZoomIn={() => dispatch({ type: "zoom_in" })}
         onZoomOut={() => dispatch({ type: "zoom_out" })}
         onZoomReset={() => dispatch({ type: "zoom_reset" })}
@@ -524,7 +530,7 @@ export const MermaidBlock = memo(function MermaidBlock({
           zoomMode={state.zoomMode}
           zoomScale={state.zoomScale}
           copied={copied}
-          onClose={() => dispatch({ type: "close_zoom" })}
+          onClose={handleCloseZoom}
           onZoomIn={(baseScale) => dispatch({ type: "zoom_in", baseScale })}
           onZoomOut={(baseScale) => dispatch({ type: "zoom_out", baseScale })}
           onZoomReset={() => dispatch({ type: "zoom_reset" })}
