@@ -184,12 +184,11 @@ test("MessageList renders AI Elements Radix native structure while preserving co
   assert.ok(bubbleIdx >= 0 && userFooterIdx > bubbleIdx);
   assert.ok(copyIdx > userFooterIdx && editIdx > userFooterIdx);
 
-  // Assistant turn: native Message align="start" + Trace + ThinkingBlock + ToolCallCard + footer.
+  // Assistant turn: native Message align="start" + TurnExecutionGroup (2 steps: thinking + tool) + body + footer.
   assert.ok(html.includes('data-slot="message" data-align="start"'));
-  assert.ok(html.includes('data-slot="trace"'));
+  assert.ok(html.includes('data-slot="turn-execution-group"'));
   assert.ok(html.includes('data-slot="trace-collapsible"'));
-  assert.ok(html.includes("思考过程"));
-  assert.ok(html.includes("read"));
+  assert.ok(html.includes("已思考 1 次 · 调用 1 个工具"));
   assert.ok(html.includes("42ms"));
   assert.ok(html.includes("ASSISTANT_BODY_TEXT"));
 
@@ -377,8 +376,8 @@ test("MessageList shows timestamp and retry only on final assistant answer or te
   );
 
   const multiAssistantHtml = extractAssistantSection(multiStepHtml);
-  assert.ok(multiAssistantHtml.includes("read"));
-  assert.ok(multiAssistantHtml.includes("ls"));
+  assert.ok(multiAssistantHtml.includes('data-slot="turn-execution-group"'));
+  assert.ok(multiAssistantHtml.includes("调用 2 个工具"));
   assert.ok(multiAssistantHtml.includes("FINAL_ANSWER_TEXT"));
   assert.equal(countOccurrences(multiAssistantHtml, 'data-slot="message-footer"'), 1);
   assert.equal(countOccurrences(multiAssistantHtml, "<time"), 1);
@@ -784,10 +783,11 @@ test("ThinkingBlock and ToolCallCard render cohesive collapsible cards with prev
   assert.ok(html.includes("失败"), "errored tool card shows error status badge");
   assert.ok(html.includes("18ms"), "settled tool card shows duration");
   assert.ok(html.includes("已中止"), "aborted tool card shows stopped status instead of spinner");
-  // All tool cards start collapsed.
+  // Errored tool card auto-expands so failure output is never hidden; non-error cards stay collapsed.
   const toolCardChunks = html.split('data-slot="tool-call-card"').slice(1);
   assert.equal(toolCardChunks.length, 3);
-  for (const chunk of toolCardChunks) {
-    assert.ok(chunk.includes('data-state="closed"'));
-  }
+  assert.ok(toolCardChunks[0]!.includes('data-state="closed"'));
+  assert.ok(toolCardChunks[1]!.includes('data-state="open"'));
+  assert.ok(toolCardChunks[1]!.includes("ENOENT"));
+  assert.ok(toolCardChunks[2]!.includes('data-state="closed"'));
 });

@@ -1475,3 +1475,404 @@ test("BridgeClient loads get_commands, handles compactSession, and sends restart
 
   client.dispose();
 });
+
+test("BridgeClient.editFromHere performs in-session branch + reload keeping sessionId, with get_fork_messages fallback", async () => {
+  const sockets: FakeWebSocket[] = [];
+  let resets = 0;
+  const client = new BridgeClient({
+    storage: new MemoryStorage(),
+    onSessionReset: () => {
+      resets += 1;
+    },
+    ensureBridge: async () => ({
+      url: "http://127.0.0.1:7362",
+      wsUrl: "ws://127.0.0.1:7362?token=tok",
+      port: 7362,
+      started: false,
+    }),
+    createWebSocket: (url) => {
+      const ws = new FakeWebSocket(url);
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  await client.connect();
+  const ws = sockets[0]!;
+  ws.emitOpen();
+  await flushMicrotasks();
+  const initState = ws.sent.find((f) => f.payload.type === "get_state")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_state",
+      id: initState.payload.id,
+      success: true,
+      data: { sessionId: "sess-in", sessionFile: "/s/in.jsonl" },
+    },
+  });
+  await flushMicrotasks();
+  const initMsg = ws.sent.find((f) => f.payload.type === "get_messages")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_messages",
+      id: initMsg.payload.id,
+      success: true,
+      data: {
+        messages: [
+          { id: "u1", role: "user", timestamp: 1000, content: [{ type: "text", text: "Hello" }] },
+          { id: "a1", role: "assistant", timestamp: 2000, content: [{ type: "text", text: "World" }] },
+          { id: "u2", role: "user", timestamp: 3000, content: [{ type: "text", text: "Second" }] },
+          { id: "a2", role: "assistant", timestamp: 4000, content: [{ type: "text", text: "Two" }] },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-in");
+  await flushMicrotasks();
+
+  // 1. Happy path via get_entries -> ide:branchInSession -> rpc:switch_session(same path).
+  const editPromise = client.editFromHere("u2");
+  await flushMicrotasks();
+  const entriesReq = ws.sent.filter((f) => f.payload.type === "get_entries").at(-1)!;
+  assert.ok(entriesReq);
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_entries",
+      id: entriesReq.payload.id,
+      success: true,
+      data: {
+        leafId: "e-a2",
+        entries: [
+          { type: "message", id: "e-u1", parentId: null, message: { role: "user", content: "Hello" } },
+          { type: "message", id: "e-a1", parentId: "e-u1", message: { role: "assistant", content: [{ type: "text", text: "World" }] } },
+          { type: "message", id: "e-u2", parentId: "e-a1", message: { role: "user", content: "Second" } },
+          { type: "message", id: "e-a2", parentId: "e-u2", message: { role: "assistant", content: [{ type: "text", text: "Two" }] } },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  const branchReq = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "branchInSession").at(-1)!;
+  assert.equal(branchReq.payload.path, "/s/in.jsonl");
+  assert.equal(branchReq.payload.entryId, "e-u2");
+  assert.equal(branchReq.payload.position, "before");
+  ws.emitFrame({
+    channel: "ide",
+    payload: {
+      id: branchReq.payload.id,
+      ok: true,
+      data: { path: "/s/in.jsonl", sessionId: "sess-in", branchEntryId: "br1", parentId: "e-a1", text: "Second" },
+    },
+  });
+  await flushMicrotasks();
+  const swReq = ws.sent.filter((f) => f.channel === "rpc" && f.payload.type === "switch_session").at(-1)!;
+  assert.equal(swReq.payload.sessionPath, "/s/in.jsonl");
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "switch_session",
+      id: swReq.payload.id,
+      success: true,
+      data: { cancelled: false },
+    },
+  });
+  await flushMicrotasks();
+  const followState = ws.sent.filter((f) => f.payload.type === "get_state").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_state",
+      id: followState.payload.id,
+      success: true,
+      data: { sessionId: "sess-in", sessionFile: "/s/in.jsonl" },
+    },
+  });
+  await flushMicrotasks();
+  const followMsgs = ws.sent.filter((f) => f.payload.type === "get_messages").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_messages",
+      id: followMsgs.payload.id,
+      success: true,
+      data: {
+        messages: [
+          { id: "u1", role: "user", timestamp: 1000, content: [{ type: "text", text: "Hello" }] },
+          { id: "a1", role: "assistant", timestamp: 2000, content: [{ type: "text", text: "World" }] },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-in");
+
+  const editRes = await editPromise;
+  assert.deepEqual(editRes, {
+    ok: true,
+    mode: "in_session",
+    prefillText: "Second",
+    sessionId: "sess-in",
+    sessionPath: "/s/in.jsonl",
+  });
+  assert.equal(client.getSnapshot().sessionId, "sess-in");
+  assert.equal(client.getSnapshot().chat.messages.length, 2);
+  assert.equal(resets, 1);
+
+  // 2. Fallback to get_fork_messages when get_entries fails.
+  const fbPromise = client.editFromHere("u1");
+  await flushMicrotasks();
+  const entriesReq2 = ws.sent.filter((f) => f.payload.type === "get_entries").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "response", command: "get_entries", id: entriesReq2.payload.id, success: false, error: "unsupported" },
+  });
+  await flushMicrotasks();
+  const forkList = ws.sent.filter((f) => f.payload.type === "get_fork_messages").at(-1)!;
+  assert.ok(forkList);
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_fork_messages",
+      id: forkList.payload.id,
+      success: true,
+      data: { messages: [{ entryId: "e-u1", text: "Hello" }] },
+    },
+  });
+  await flushMicrotasks();
+  const branchReq2 = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "branchInSession").at(-1)!;
+  assert.equal(branchReq2.payload.entryId, "e-u1");
+  ws.emitFrame({
+    channel: "ide",
+    payload: { id: branchReq2.payload.id, ok: false, error: "branch failed" },
+  });
+  assert.deepEqual(await fbPromise, { ok: false, reason: "branch_failed" });
+  assert.equal(client.getSnapshot().sessionId, "sess-in");
+
+  client.dispose();
+});
+
+test("BridgeClient.newSessionFromMessage forks user via rpc:fork and assistant via ide:forkSessionFromEntry + switch_session", async () => {
+  const sockets: FakeWebSocket[] = [];
+  let resets = 0;
+  const client = new BridgeClient({
+    storage: new MemoryStorage(),
+    onSessionReset: () => {
+      resets += 1;
+    },
+    ensureBridge: async () => ({
+      url: "http://127.0.0.1:7362",
+      wsUrl: "ws://127.0.0.1:7362?token=tok",
+      port: 7362,
+      started: false,
+    }),
+    createWebSocket: (url) => {
+      const ws = new FakeWebSocket(url);
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  await client.connect();
+  const ws = sockets[0]!;
+  ws.emitOpen();
+  await flushMicrotasks();
+  const initState = ws.sent.find((f) => f.payload.type === "get_state")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_state",
+      id: initState.payload.id,
+      success: true,
+      data: { sessionId: "sess-a", sessionFile: "/s/a.jsonl" },
+    },
+  });
+  await flushMicrotasks();
+  const initMsg = ws.sent.find((f) => f.payload.type === "get_messages")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_messages",
+      id: initMsg.payload.id,
+      success: true,
+      data: {
+        messages: [
+          { id: "u1", role: "user", timestamp: 1000, content: [{ type: "text", text: "Prompt 1" }] },
+          { id: "a1", role: "assistant", timestamp: 2000, content: [{ type: "text", text: "Answer 1" }] },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-a");
+  await flushMicrotasks();
+
+  // 1. Assistant message -> ide:forkSessionFromEntry(position: "at") -> switch_session(newPath).
+  const asstPromise = client.newSessionFromMessage("a1");
+  await flushMicrotasks();
+  const eReq1 = ws.sent.filter((f) => f.payload.type === "get_entries").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_entries",
+      id: eReq1.payload.id,
+      success: true,
+      data: {
+        leafId: "e-a1",
+        entries: [
+          { type: "message", id: "e-u1", parentId: null, message: { role: "user", content: "Prompt 1" } },
+          { type: "message", id: "e-a1", parentId: "e-u1", message: { role: "assistant", content: [{ type: "text", text: "Answer 1" }] } },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  const forkIdeReq = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "forkSessionFromEntry").at(-1)!;
+  assert.equal(forkIdeReq.payload.path, "/s/a.jsonl");
+  assert.equal(forkIdeReq.payload.entryId, "e-a1");
+  assert.equal(forkIdeReq.payload.position, "at");
+  ws.emitFrame({
+    channel: "ide",
+    payload: {
+      id: forkIdeReq.payload.id,
+      ok: true,
+      data: { path: "/s/a-fork.jsonl", sessionId: "sess-a-fork" },
+    },
+  });
+  await flushMicrotasks();
+  const swReq = ws.sent.filter((f) => f.channel === "rpc" && f.payload.type === "switch_session").at(-1)!;
+  assert.equal(swReq.payload.sessionPath, "/s/a-fork.jsonl");
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "switch_session",
+      id: swReq.payload.id,
+      success: true,
+      data: { cancelled: false },
+    },
+  });
+  await flushMicrotasks();
+  const followState = ws.sent.filter((f) => f.payload.type === "get_state").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_state",
+      id: followState.payload.id,
+      success: true,
+      data: { sessionId: "sess-a-fork", sessionFile: "/s/a-fork.jsonl" },
+    },
+  });
+  await flushMicrotasks();
+  const followMsgs = ws.sent.filter((f) => f.payload.type === "get_messages").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_messages",
+      id: followMsgs.payload.id,
+      success: true,
+      data: {
+        messages: [
+          { id: "u1", role: "user", timestamp: 1000, content: [{ type: "text", text: "Prompt 1" }] },
+          { id: "a1", role: "assistant", timestamp: 2000, content: [{ type: "text", text: "Answer 1" }] },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-a-fork");
+  const asstRes = await asstPromise;
+  assert.deepEqual(asstRes, {
+    ok: true,
+    mode: "new_session",
+    sessionId: "sess-a-fork",
+    sessionPath: "/s/a-fork.jsonl",
+  });
+  assert.equal(client.getSnapshot().sessionId, "sess-a-fork");
+  assert.equal(resets, 1);
+
+  // 2. User message -> rpc:fork(entryId) -> returns prefillText.
+  const userPromise = client.newSessionFromMessage("u1");
+  await flushMicrotasks();
+  const eReq2 = ws.sent.filter((f) => f.payload.type === "get_entries").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_entries",
+      id: eReq2.payload.id,
+      success: true,
+      data: {
+        leafId: "e-a1",
+        entries: [
+          { type: "message", id: "e-u1", parentId: null, message: { role: "user", content: "Prompt 1" } },
+          { type: "message", id: "e-a1", parentId: "e-u1", message: { role: "assistant", content: [{ type: "text", text: "Answer 1" }] } },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  const forkRpcReq = ws.sent.filter((f) => f.channel === "rpc" && f.payload.type === "fork").at(-1)!;
+  assert.equal(forkRpcReq.payload.entryId, "e-u1");
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "fork",
+      id: forkRpcReq.payload.id,
+      success: true,
+      data: { text: "Prompt 1", cancelled: false },
+    },
+  });
+  await flushMicrotasks();
+  const followState2 = ws.sent.filter((f) => f.payload.type === "get_state").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_state",
+      id: followState2.payload.id,
+      success: true,
+      data: { sessionId: "sess-user-fork", sessionFile: "/s/u-fork.jsonl" },
+    },
+  });
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-user-fork");
+  const userRes = await userPromise;
+  assert.deepEqual(userRes, {
+    ok: true,
+    mode: "new_session",
+    prefillText: "Prompt 1",
+    sessionId: "sess-user-fork",
+    sessionPath: "/s/u-fork.jsonl",
+  });
+  assert.equal(resets, 2);
+
+  // 3. respondExtensionUi sends extension_ui_response and clears pendingInteraction.
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "extension_ui_request", id: "ui-1", method: "confirm", title: "Proceed?" },
+  });
+  assert.equal(client.getSnapshot().chat.pendingInteraction?.id, "ui-1");
+  assert.equal(client.respondExtensionUi({ id: "ui-1", confirmed: true }), true);
+  const uiResp = ws.sent.filter((f) => f.payload.type === "extension_ui_response").at(-1)!;
+  assert.deepEqual(uiResp.payload, { type: "extension_ui_response", id: "ui-1", confirmed: true });
+  assert.equal(client.getSnapshot().chat.pendingInteraction, null);
+
+  client.dispose();
+});

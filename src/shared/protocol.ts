@@ -130,6 +130,14 @@ export const rpc = {
   getCommands(): RpcCommand {
     return { type: "get_commands" };
   },
+  extensionUiResponse(payload: {
+    id: string;
+    value?: string;
+    confirmed?: boolean;
+    cancelled?: true;
+  }): RpcCommand {
+    return { type: "extension_ui_response", ...payload };
+  },
 };
 
 export type ThemePreference = "light" | "dark" | "system";
@@ -181,6 +189,20 @@ export interface SessionReferenceSummary {
   truncated: boolean;
 }
 
+export interface BranchInSessionResult {
+  path: string;
+  sessionId?: string;
+  branchEntryId: string;
+  parentId: string | null;
+  text?: string;
+}
+
+export interface ForkSessionFromEntryResult {
+  path: string;
+  sessionId: string;
+  text?: string;
+}
+
 export interface StartupInfo {
   contextFiles: string[];
   skills: string[];
@@ -220,6 +242,20 @@ export type IdeRequest =
     }
   | { type: "renameSession"; path: string; name: string; id?: string }
   | { type: "deleteSession"; path: string; id?: string }
+  | {
+      type: "branchInSession";
+      path: string;
+      entryId: string;
+      position?: "before" | "at";
+      id?: string;
+    }
+  | {
+      type: "forkSessionFromEntry";
+      path: string;
+      entryId: string;
+      position?: "before" | "at";
+      id?: string;
+    }
   | { type: "getWorkspace"; id?: string }
   | { type: "getVersion"; id?: string }
   | { type: "getStartupInfo"; id?: string }

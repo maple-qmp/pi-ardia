@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Check,
   Copy,
+  GitFork,
+  Loader2,
   Pencil,
   RotateCcw,
   Sparkles,
@@ -10,9 +12,13 @@ import {
 } from "lucide-react";
 import { stripBrowserContext } from "../../shared/context-engine.ts";
 import type { LocaleId } from "../../shared/protocol.ts";
-import type { ChatMessage } from "../lib/chat-state.ts";
+import type {
+  ChatMessage,
+  PendingExtensionInteraction,
+} from "../lib/chat-state.ts";
 import { t } from "../lib/i18n.ts";
 import {
+  canBranchFromMessage,
   canEditUserMessage,
   canRetryAssistantMessage,
   formatMessageTimestamp,
@@ -24,11 +30,14 @@ import {
   shouldDetachAutoScroll,
   type ScrollAnchorNode,
 } from "../lib/scroll-anchors.ts";
+import { buildTurnRenderItems } from "../lib/turn-groups.ts";
 import { cn } from "../lib/utils.ts";
+import { ExtensionInteractionCard } from "./ExtensionInteractionCard.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 import { ScrollAnchorRail } from "./ScrollAnchorRail.tsx";
 import { ThinkingBlock } from "./ThinkingBlock.tsx";
 import { ToolCallCard } from "./ToolCallCard.tsx";
+import { TurnExecutionGroup } from "./TurnExecutionGroup.tsx";
 import { Bubble, BubbleContent } from "./ui/bubble.tsx";
 import { Button } from "./ui/button.tsx";
 import { Message, MessageContent, MessageFooter } from "./ui/message.tsx";
@@ -51,8 +60,17 @@ export interface MessageListProps {
   systemNotice?: string | null;
   composerUnlocked?: boolean;
   isStreaming?: boolean;
+  pendingInteraction?: PendingExtensionInteraction | null;
   onEditMessage?: (messageId: string, nextText: string) => Promise<void> | void;
+  onEditFromHere?: (messageId: string) => Promise<void> | void;
+  onNewSessionFromMessage?: (messageId: string) => Promise<void> | void;
   onRetryMessage?: (assistantMessageId: string) => Promise<void> | void;
+  onRespondExtensionUi?: (response: {
+    id: string;
+    value?: string;
+    confirmed?: boolean;
+    cancelled?: true;
+  }) => void;
 }
 
 export function MessageList({
@@ -64,8 +82,12 @@ export function MessageList({
   systemNotice,
   composerUnlocked = false,
   isStreaming = false,
+  pendingInteraction = null,
   onEditMessage,
+  onEditFromHere,
+  onNewSessionFromMessage,
   onRetryMessage,
+  onRespondExtensionUi,
 }: MessageListProps) {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevScrollTopRef = useRef(0);
@@ -73,9 +95,14 @@ export function MessageList({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [submittingEdit, setSubmittingEdit] = useState(false);
+  const [branchingKey, setBranchingKey] = useState<string | null>(null);
   const [userDetached, setUserDetached] = useState(false);
 
   const anchors = useMemo(() => buildScrollAnchorNodes(messages), [messages]);
+  const renderItems = useMemo(
+    () => buildTurnRenderItems(messages, { hideThinkingBlock, isStreaming }),
+    [hideThinkingBlock, isStreaming, messages],
+  );
   const anchorIdSet = useMemo(
     () => new Set(anchors.map((a) => a.messageId)),
     [anchors],
@@ -174,6 +201,119 @@ export function MessageList({
     }
   };
 
+  const runBranchAction = async (
+    key: string,
+    fn: () => Promise<void> | void,
+  ) => {
+    if (branchingKey !== null) return;
+    setBranchingKey(key);
+    try {
+      await fn();
+    } finally {
+      setBranchingKey(null);
+    }
+  };
+
+  const renderSystemBanner = (msg: ChatMessage) => (
+    <div
+      className={cn(
+        "rounded-lg border px-2.5 py-1.5 text-[11.5px] leading-relaxed",
+        msg.level === "error"
+          ? "border-destructive/30 bg-destructive/10 text-destructive"
+          : msg.level === "warn"
+            ? "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+            : "border-border bg-muted/60 text-muted-foreground",
+      )}
+    >
+      {msg.text}
+    </div>
+  );
+
+  const renderAssistantFooter = (msg: ChatMessage, index: number) => {
+    const ts = formatMessageTimestamp(msg.timestamp);
+    const hasCopyableText = msg.text.trim().length > 0;
+    const showFooter =
+      shouldShowAssistantFooter({ messages, index, isStreaming }) &&
+      Boolean(ts.label || hasCopyableText || onRetryMessage || onNewSessionFromMessage);
+    if (!showFooter) return null;
+
+    const retryable =
+      Boolean(onRetryMessage) &&
+      canRetryAssistantMessage({
+        composerUnlocked,
+        isStreaming,
+        messages,
+        message: msg,
+      });
+    const branchable =
+      Boolean(onNewSessionFromMessage) &&
+      canBranchFromMessage({ composerUnlocked, isStreaming, message: msg });
+    const forkKey = `fork:${msg.id}`;
+    const isForking = branchingKey === forkKey;
+
+    return (
+      <MessageFooter className="gap-1.5 px-0 text-[10.5px] font-normal text-muted-foreground/75">
+        {ts.label && (
+          <time
+            dateTime={new Date(msg.timestamp).toISOString()}
+            title={ts.full}
+          >
+            {ts.label}
+          </time>
+        )}
+        {(hasCopyableText || onRetryMessage || onNewSessionFromMessage) && (
+          <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover/message:opacity-100">
+            {hasCopyableText && (
+              <button
+                type="button"
+                onClick={() => void handleCopy(msg.id, msg.text)}
+                className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground cursor-pointer"
+                aria-label={t(locale, "copyMessage")}
+                title={copiedId === msg.id ? t(locale, "copied") : t(locale, "copy")}
+              >
+                {copiedId === msg.id ? (
+                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+              </button>
+            )}
+            {onRetryMessage && (
+              <button
+                type="button"
+                disabled={!retryable || branchingKey !== null}
+                onClick={() => void onRetryMessage(msg.id)}
+                className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                aria-label={t(locale, "retryReply")}
+                title={t(locale, "retryReply")}
+              >
+                <RotateCcw className="h-3 w-3" />
+              </button>
+            )}
+            {onNewSessionFromMessage && (
+              <button
+                type="button"
+                disabled={!branchable || branchingKey !== null}
+                onClick={() =>
+                  void runBranchAction(forkKey, () => onNewSessionFromMessage(msg.id))
+                }
+                className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                aria-label={t(locale, "newSessionFromMessage")}
+                title={t(locale, "newSessionFromMessageTitle")}
+              >
+                {isForking ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <GitFork className="h-3 w-3" />
+                )}
+              </button>
+            )}
+          </div>
+        )}
+      </MessageFooter>
+    );
+  };
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {systemNotice === "model_fallback" && (
@@ -182,7 +322,7 @@ export function MessageList({
         </div>
       )}
 
-      {messages.length === 0 ? (
+      {messages.length === 0 && !pendingInteraction ? (
         <div className="flex flex-1 min-h-[220px] flex-col items-center justify-center overflow-y-auto px-6 py-4 text-center">
           <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl border border-border bg-card shadow-xs">
             <Sparkles className="h-4 w-4 text-muted-foreground" />
@@ -221,18 +361,116 @@ export function MessageList({
                     showRailSlotPadding ? "pl-1.5 pr-3" : "px-3",
                   )}
                 >
-                {messages.map((msg, index) => {
+                {renderItems.map((item) => {
+                  if (item.kind === "turn_group") {
+                    const { group, finalMessage, finalMessageIndex, trailingNotices } = item;
+                    return (
+                      <MessageScrollerItem
+                        key={item.id}
+                        messageId={item.anchorMessageId}
+                        scrollAnchor={anchorIdSet.has(item.anchorMessageId)}
+                      >
+                        <Message align="start">
+                          <MessageContent className="gap-2.5">
+                            <TurnExecutionGroup
+                              group={group}
+                              locale={locale}
+                              workspace={workspace}
+                              hasPendingInteraction={
+                                item.isTrailingTurn && Boolean(pendingInteraction)
+                              }
+                            />
+
+                            {trailingNotices.map((notice) => {
+                              if (notice.kind === "system") {
+                                return (
+                                  <div key={notice.message.id}>
+                                    {renderSystemBanner(notice.message)}
+                                  </div>
+                                );
+                              }
+                              if (notice.kind === "assistant_error") {
+                                return (
+                                  <div
+                                    key={`${notice.message.id}-err`}
+                                    className="flex items-start gap-2 rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                                  >
+                                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                    <span className="whitespace-pre-wrap break-words">
+                                      {notice.message.errorMessage}
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div
+                                  key={`${notice.message.id}-abort`}
+                                  className="inline-flex w-fit items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground"
+                                >
+                                  <Square className="h-2.5 w-2.5 fill-current" />
+                                  <span>{t(locale, "aborted")}</span>
+                                </div>
+                              );
+                            })}
+
+                            {finalMessage && (
+                              <>
+                                {finalMessage.text && (
+                                  <MarkdownRenderer
+                                    content={finalMessage.text}
+                                    locale={locale}
+                                  />
+                                )}
+                                {finalMessage.errorMessage && (
+                                  <div className="flex items-start gap-2 rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                    <span className="whitespace-pre-wrap break-words">
+                                      {finalMessage.errorMessage}
+                                    </span>
+                                  </div>
+                                )}
+                                {finalMessage.aborted && (
+                                  <div className="inline-flex w-fit items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground">
+                                    <Square className="h-2.5 w-2.5 fill-current" />
+                                    <span>{t(locale, "aborted")}</span>
+                                  </div>
+                                )}
+                                {finalMessageIndex !== null &&
+                                  renderAssistantFooter(finalMessage, finalMessageIndex)}
+                              </>
+                            )}
+                          </MessageContent>
+                        </Message>
+                      </MessageScrollerItem>
+                    );
+                  }
+
+                  const msg = item.message;
+                  const index = item.index;
+
                   if (msg.role === "user") {
                     const cleanText = stripBrowserContext(msg.text);
                     const ts = formatMessageTimestamp(msg.timestamp);
                     const isEditing = editingId === msg.id;
+                    const hasEditHandler = Boolean(onEditFromHere || onEditMessage);
                     const editable =
-                      Boolean(onEditMessage) &&
+                      hasEditHandler &&
                       canEditUserMessage({
                         composerUnlocked,
                         isStreaming,
                         message: msg,
                       });
+                    const forkable =
+                      Boolean(onNewSessionFromMessage) &&
+                      canBranchFromMessage({
+                        composerUnlocked,
+                        isStreaming,
+                        message: msg,
+                      });
+                    const editBranchKey = `edit:${msg.id}`;
+                    const forkBranchKey = `fork:${msg.id}`;
+                    const isEditingBranch = branchingKey === editBranchKey;
+                    const isForkingBranch = branchingKey === forkBranchKey;
 
                     if (isEditing) {
                       return (
@@ -313,7 +551,7 @@ export function MessageList({
                             <MessageFooter
                               className={cn(
                                 "gap-1.5 px-1 text-[10.5px] font-normal text-muted-foreground/75 transition-opacity",
-                                isCopied
+                                isCopied || isEditingBranch || isForkingBranch
                                   ? "opacity-100"
                                   : "opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100",
                               )}
@@ -340,16 +578,56 @@ export function MessageList({
                                     <Copy className="h-3 w-3" />
                                   )}
                                 </button>
-                                {onEditMessage && (
+                                {hasEditHandler && (
                                   <button
                                     type="button"
-                                    disabled={!editable}
-                                    onClick={() => startEdit(msg)}
+                                    disabled={!editable || branchingKey !== null}
+                                    onClick={() => {
+                                      if (onEditFromHere) {
+                                        void runBranchAction(editBranchKey, () =>
+                                          onEditFromHere(msg.id),
+                                        );
+                                      } else {
+                                        startEdit(msg);
+                                      }
+                                    }}
                                     className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                                    aria-label={t(locale, "edit")}
-                                    title={t(locale, "edit")}
+                                    aria-label={
+                                      onEditFromHere
+                                        ? t(locale, "editFromHere")
+                                        : t(locale, "edit")
+                                    }
+                                    title={
+                                      onEditFromHere
+                                        ? t(locale, "editFromHereTitle")
+                                        : t(locale, "edit")
+                                    }
                                   >
-                                    <Pencil className="h-3 w-3" />
+                                    {isEditingBranch ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <Pencil className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                )}
+                                {onNewSessionFromMessage && (
+                                  <button
+                                    type="button"
+                                    disabled={!forkable || branchingKey !== null}
+                                    onClick={() =>
+                                      void runBranchAction(forkBranchKey, () =>
+                                        onNewSessionFromMessage(msg.id),
+                                      )
+                                    }
+                                    className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                                    aria-label={t(locale, "newSessionFromMessage")}
+                                    title={t(locale, "newSessionFromMessageTitle")}
+                                  >
+                                    {isForkingBranch ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <GitFork className="h-3 w-3" />
+                                    )}
                                   </button>
                                 )}
                               </div>
@@ -363,18 +641,7 @@ export function MessageList({
                   if (msg.role === "system") {
                     return (
                       <MessageScrollerItem key={msg.id} messageId={msg.id}>
-                        <div
-                          className={cn(
-                            "rounded-lg border px-2.5 py-1.5 text-[11.5px] leading-relaxed",
-                            msg.level === "error"
-                              ? "border-destructive/30 bg-destructive/10 text-destructive"
-                              : msg.level === "warn"
-                                ? "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
-                                : "border-border bg-muted/60 text-muted-foreground",
-                          )}
-                        >
-                          {msg.text}
-                        </div>
+                        {renderSystemBanner(msg)}
                       </MessageScrollerItem>
                     );
                   }
@@ -382,20 +649,6 @@ export function MessageList({
                   const showThinking =
                     !hideThinkingBlock && Boolean(msg.thinking.trim());
                   const hasTrace = showThinking || msg.toolCalls.length > 0;
-                  const ts = formatMessageTimestamp(msg.timestamp);
-                  const hasCopyableText = msg.text.trim().length > 0;
-                  const showFooter =
-                    shouldShowAssistantFooter({ messages, index, isStreaming }) &&
-                    Boolean(ts.label || hasCopyableText || onRetryMessage);
-                  const retryable =
-                    showFooter &&
-                    Boolean(onRetryMessage) &&
-                    canRetryAssistantMessage({
-                      composerUnlocked,
-                      isStreaming,
-                      messages,
-                      message: msg,
-                    });
 
                   return (
                     <MessageScrollerItem
@@ -424,6 +677,9 @@ export function MessageList({
                                   locale={locale}
                                   workspace={workspace}
                                   aborted={msg.aborted}
+                                  defaultOpen={
+                                    tool.status === "error" || Boolean(tool.isError)
+                                  }
                                 />
                               ))}
                             </Trace>
@@ -460,58 +716,24 @@ export function MessageList({
                             </div>
                           )}
 
-                          {showFooter && (
-                            <MessageFooter className="gap-1.5 px-0 text-[10.5px] font-normal text-muted-foreground/75">
-                              {ts.label && (
-                                <time
-                                  dateTime={new Date(msg.timestamp).toISOString()}
-                                  title={ts.full}
-                                >
-                                  {ts.label}
-                                </time>
-                              )}
-                              {(hasCopyableText || onRetryMessage) && (
-                                <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover/message:opacity-100">
-                                  {hasCopyableText && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleCopy(msg.id, msg.text)}
-                                      className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground cursor-pointer"
-                                      aria-label={t(locale, "copyMessage")}
-                                      title={
-                                        copiedId === msg.id
-                                          ? t(locale, "copied")
-                                          : t(locale, "copy")
-                                      }
-                                    >
-                                      {copiedId === msg.id ? (
-                                        <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                                      ) : (
-                                        <Copy className="h-3 w-3" />
-                                      )}
-                                    </button>
-                                  )}
-                                  {onRetryMessage && (
-                                    <button
-                                      type="button"
-                                      disabled={!retryable}
-                                      onClick={() => void onRetryMessage(msg.id)}
-                                      className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                                      aria-label={t(locale, "retryReply")}
-                                      title={t(locale, "retryReply")}
-                                    >
-                                      <RotateCcw className="h-3 w-3" />
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </MessageFooter>
-                          )}
+                          {renderAssistantFooter(msg, index)}
                         </MessageContent>
                       </Message>
                     </MessageScrollerItem>
                   );
                 })}
+                {pendingInteraction && onRespondExtensionUi && (
+                  <MessageScrollerItem
+                    key={`interaction-${pendingInteraction.id}`}
+                    messageId={`interaction-${pendingInteraction.id}`}
+                  >
+                    <ExtensionInteractionCard
+                      interaction={pendingInteraction}
+                      locale={locale}
+                      onRespond={onRespondExtensionUi}
+                    />
+                  </MessageScrollerItem>
+                )}
               </MessageScrollerContent>
             </MessageScrollerViewport>
             </div>

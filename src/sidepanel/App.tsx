@@ -143,6 +143,51 @@ export function App() {
     [client, locale, pageContext, sharePage],
   );
 
+  const handleEditFromHere = useCallback(
+    async (messageId: string) => {
+      const target = snapshot.chat.messages.find((m) => m.id === messageId);
+      setInlineNotice(null);
+      const res = await client.editFromHere(messageId);
+      if (res.ok) {
+        const prefill = (res.prefillText ?? target?.text ?? "").trim();
+        if (prefill) {
+          draftSeqRef.current += 1;
+          setDraftRequest({ id: draftSeqRef.current, text: prefill });
+        }
+        setInlineNotice(t(locale, "branchEditNotice"));
+        return;
+      }
+      if (res.reason !== "cancelled" && res.reason !== "busy") {
+        const fallback = (target?.text ?? "").trim();
+        if (fallback) {
+          draftSeqRef.current += 1;
+          setDraftRequest({ id: draftSeqRef.current, text: fallback });
+        }
+        setInlineNotice(t(locale, "editFallbackNotice"));
+      }
+    },
+    [client, locale, snapshot.chat.messages],
+  );
+
+  const handleNewSessionFromMessage = useCallback(
+    async (messageId: string) => {
+      setInlineNotice(null);
+      const res = await client.newSessionFromMessage(messageId);
+      if (res.ok) {
+        if (res.prefillText && res.prefillText.trim()) {
+          draftSeqRef.current += 1;
+          setDraftRequest({ id: draftSeqRef.current, text: res.prefillText.trim() });
+        }
+        setInlineNotice(t(locale, "branchNewSessionNotice"));
+        return;
+      }
+      if (res.reason !== "cancelled" && res.reason !== "busy") {
+        setInlineNotice(t(locale, "branchNewSessionFailedNotice"));
+      }
+    },
+    [client, locale],
+  );
+
   const handleRetryMessage = useCallback(
     async (assistantMessageId: string) => {
       const userMsg = findPrecedingUserMessage(
@@ -151,8 +196,12 @@ export function App() {
       );
       if (!userMsg) return;
       setInlineNotice(null);
-      const res = await client.forkBeforeUserMessage(userMsg.id);
-      if (res.reason === "cancelled") return;
+      const inSession = await client.editFromHere(userMsg.id);
+      if (inSession.reason === "cancelled" || inSession.reason === "busy") return;
+      if (!inSession.ok && inSession.reason === "branch_failed") {
+        const res = await client.forkBeforeUserMessage(userMsg.id);
+        if (res.reason === "cancelled" || res.reason === "busy") return;
+      }
       const built = contextEngineRef.current!.buildPrompt(userMsg.text, pageContext, {
         includePage: sharePage,
         browserName: "Ardia",
@@ -160,6 +209,18 @@ export function App() {
       await client.sendPrompt(built.message, userMsg.text, { onCommit: built.commit });
     },
     [client, pageContext, sharePage, snapshot.chat.messages],
+  );
+
+  const handleRespondExtensionUi = useCallback(
+    (response: {
+      id: string;
+      value?: string;
+      confirmed?: boolean;
+      cancelled?: true;
+    }) => {
+      client.respondExtensionUi(response);
+    },
+    [client],
   );
 
   const handleNewSession = useCallback(() => {
@@ -280,8 +341,12 @@ export function App() {
           systemNotice={snapshot.chat.systemNotice}
           composerUnlocked={snapshot.composerUnlocked}
           isStreaming={snapshot.chat.isStreaming}
+          pendingInteraction={snapshot.chat.pendingInteraction}
           onEditMessage={handleEditMessage}
+          onEditFromHere={handleEditFromHere}
+          onNewSessionFromMessage={handleNewSessionFromMessage}
           onRetryMessage={handleRetryMessage}
+          onRespondExtensionUi={handleRespondExtensionUi}
         />
 
         <Composer

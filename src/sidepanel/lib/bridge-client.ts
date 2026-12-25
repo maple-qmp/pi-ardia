@@ -12,6 +12,8 @@ import {
   ensureLocalBridgeViaNativeHost,
 } from "../../extension/native-launcher.ts";
 import {
+  type BranchInSessionResult,
+  type ForkSessionFromEntryResult,
   BRIDGE_CLOSE_CODE_STOPPED,
   BRIDGE_CLOSE_CODE_TAKEN_OVER,
   DEFAULT_BRIDGE_PORT,
@@ -50,7 +52,13 @@ import {
   resetStreamingState,
 } from "./chat-state.ts";
 import { canUnlockComposer } from "./session-loading.ts";
-import { type ForkMessageEntry, matchForkEntryId } from "./message-actions.ts";
+import { stripBrowserContext } from "../../shared/context-engine.ts";
+import {
+  type ForkMessageEntry,
+  type SessionEntryLike,
+  matchForkEntryId,
+  resolveActiveBranchEntryId,
+} from "./message-actions.ts";
 import {
   clampThinkingLevel,
   deriveThinkingLevelsFromModel,
@@ -83,6 +91,15 @@ export interface ModelDescriptor {
   thinkingLevelMap?: Record<string, unknown>;
   supportedThinkingLevels?: string[];
   thinkingLevels?: string[];
+}
+
+export interface BranchActionResult {
+  ok: boolean;
+  mode?: "in_session" | "new_session";
+  prefillText?: string;
+  sessionId?: string | null;
+  sessionPath?: string | null;
+  reason?: "busy" | "entry_not_found" | "cancelled" | "branch_failed";
 }
 
 export interface BridgeSnapshot {
@@ -1142,6 +1159,267 @@ export class BridgeClient {
 
     await this.refreshSessions(epoch);
     return true;
+  }
+
+  respondExtensionUi(response: {
+    id: string;
+    value?: string;
+    confirmed?: boolean;
+    cancelled?: true;
+  }): boolean {
+    const sent = this.sendFrame({
+      channel: "rpc",
+      payload: rpc.extensionUiResponse(response),
+    });
+    if (this.snapshot.chat.pendingInteraction?.id === response.id) {
+      this.update({
+        chat: {
+          ...this.snapshot.chat,
+          pendingInteraction: null,
+        },
+      });
+    }
+    return sent;
+  }
+
+  private async resolveEntryIdForMessage(targetMessageId: string): Promise<{
+    entryId: string;
+    role: "user" | "assistant";
+    text: string;
+  } | null> {
+    const target = this.snapshot.chat.messages.find((m) => m.id === targetMessageId);
+    if (!target || (target.role !== "user" && target.role !== "assistant")) return null;
+
+    const entriesRes = await this.sendRpc(rpc.getEntries()).catch(() => null);
+    if (entriesRes?.success) {
+      const data = asRecord(entriesRes.data);
+      const rawEntries = Array.isArray(data?.entries)
+        ? (data.entries as SessionEntryLike[])
+        : [];
+      const leafId = typeof data?.leafId === "string" ? data.leafId : null;
+      const entryId = resolveActiveBranchEntryId(
+        rawEntries,
+        leafId,
+        this.snapshot.chat.messages,
+        targetMessageId,
+      );
+      if (entryId) {
+        return {
+          entryId,
+          role: target.role,
+          text: target.role === "user" ? stripBrowserContext(target.text) : target.text,
+        };
+      }
+    }
+
+    if (target.role === "user") {
+      const forkListRes = await this.sendRpc(rpc.getForkMessages()).catch(() => null);
+      const rawEntries = asRecord(forkListRes?.data)?.messages;
+      if (forkListRes?.success && Array.isArray(rawEntries)) {
+        const forkMessages: ForkMessageEntry[] = [];
+        for (const item of rawEntries) {
+          const rec = asRecord(item);
+          if (typeof rec?.entryId === "string" && typeof rec.text === "string") {
+            forkMessages.push({ entryId: rec.entryId, text: rec.text });
+          }
+        }
+        const entryId = matchForkEntryId(
+          forkMessages,
+          this.snapshot.chat.messages,
+          targetMessageId,
+        );
+        if (entryId) {
+          return {
+            entryId,
+            role: "user",
+            text: stripBrowserContext(target.text),
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * "Edit from here": create an in-session tree branch before a user message
+   * while keeping the same sessionId & JSONL file, then reload active context.
+   */
+  async editFromHere(targetMessageId: string): Promise<BranchActionResult> {
+    if (this.snapshot.phase !== "connected" || this.snapshot.chat.isStreaming) {
+      return { ok: false, reason: "busy" };
+    }
+    const sessionPath = this.snapshot.sessionPath;
+    if (!sessionPath) {
+      return { ok: false, reason: "branch_failed" };
+    }
+    const resolved = await this.resolveEntryIdForMessage(targetMessageId);
+    if (!resolved || resolved.role !== "user") {
+      return { ok: false, reason: "entry_not_found" };
+    }
+
+    const branchRes = await this.sendIde({
+      type: "branchInSession",
+      path: sessionPath,
+      entryId: resolved.entryId,
+      position: "before",
+    }).catch(() => null);
+    if (!branchRes?.ok) {
+      return { ok: false, reason: "branch_failed" };
+    }
+    const branchData = branchRes.data as Partial<BranchInSessionResult> | undefined;
+    const prefillText =
+      typeof branchData?.text === "string" && branchData.text.trim()
+        ? branchData.text
+        : resolved.text;
+
+    const epoch = this.nextEpoch();
+    const prevSessionId = this.snapshot.sessionId;
+    const prevSessionPath = this.snapshot.sessionPath;
+    this.update({ stateLoaded: false, historyLoaded: false });
+
+    const swRes = await this.sendRpc(rpc.switchSession(sessionPath)).catch(() => null);
+    if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "branch_failed" };
+    const swData = asRecord(swRes?.data);
+    if (!swRes?.success || swData?.cancelled === true) {
+      if (this.snapshot.phase === "connected") {
+        this.update({
+          sessionId: prevSessionId,
+          sessionPath: prevSessionPath,
+          stateLoaded: true,
+          historyLoaded: true,
+        });
+      }
+      return {
+        ok: false,
+        reason: swData?.cancelled === true ? "cancelled" : "branch_failed",
+      };
+    }
+
+    this.update({
+      sessionPath,
+      chat: createEmptyChatState(),
+    });
+    await this.syncSessionAfterSwitch(swData, epoch);
+    if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "branch_failed" };
+    return {
+      ok: true,
+      mode: "in_session",
+      prefillText,
+      sessionId: this.snapshot.sessionId,
+      sessionPath: this.snapshot.sessionPath ?? sessionPath,
+    };
+  }
+
+  /**
+   * "New session from message": derive an independent forked session file
+   * (leaving the original untouched) and switch to it.
+   * - User messages use `pi`'s native `fork(entryId)` RPC (with prefill).
+   * - Assistant messages use Bridge `forkSessionFromEntry(..., "at")` + `switch_session`.
+   */
+  async newSessionFromMessage(targetMessageId: string): Promise<BranchActionResult> {
+    if (this.snapshot.phase !== "connected" || this.snapshot.chat.isStreaming) {
+      return { ok: false, reason: "busy" };
+    }
+    const resolved = await this.resolveEntryIdForMessage(targetMessageId);
+    if (!resolved) {
+      return { ok: false, reason: "entry_not_found" };
+    }
+
+    if (resolved.role === "user") {
+      const epoch = this.nextEpoch();
+      const prevSessionId = this.snapshot.sessionId;
+      const prevSessionPath = this.snapshot.sessionPath;
+      this.update({ stateLoaded: false, historyLoaded: false });
+
+      const res = await this.sendRpc(rpc.fork(resolved.entryId)).catch(() => null);
+      if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "branch_failed" };
+      const data = asRecord(res?.data);
+      if (!res?.success || data?.cancelled === true) {
+        if (this.snapshot.phase === "connected") {
+          this.update({
+            sessionId: prevSessionId,
+            sessionPath: prevSessionPath,
+            stateLoaded: true,
+            historyLoaded: true,
+          });
+        }
+        return {
+          ok: false,
+          reason: data?.cancelled === true ? "cancelled" : "branch_failed",
+        };
+      }
+
+      const rawPrefill = typeof data?.text === "string" ? stripBrowserContext(data.text) : "";
+      const prefillText = rawPrefill || resolved.text;
+      this.update({
+        sessionId: null,
+        sessionPath: null,
+        chat: createEmptyChatState(),
+      });
+      await this.syncSessionAfterSwitch(data, epoch);
+      if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "branch_failed" };
+      return {
+        ok: true,
+        mode: "new_session",
+        prefillText,
+        sessionId: this.snapshot.sessionId,
+        sessionPath: this.snapshot.sessionPath,
+      };
+    }
+
+    // Assistant message: fork at this entry via Bridge and switch_session to new file.
+    const sourcePath = this.snapshot.sessionPath;
+    if (!sourcePath) {
+      return { ok: false, reason: "branch_failed" };
+    }
+    const forkRes = await this.sendIde({
+      type: "forkSessionFromEntry",
+      path: sourcePath,
+      entryId: resolved.entryId,
+      position: "at",
+    }).catch(() => null);
+    const forkData = forkRes?.data as Partial<ForkSessionFromEntryResult> | undefined;
+    if (!forkRes?.ok || typeof forkData?.path !== "string" || !forkData.path) {
+      return { ok: false, reason: "branch_failed" };
+    }
+
+    const epoch = this.nextEpoch();
+    const prevSessionId = this.snapshot.sessionId;
+    const prevSessionPath = this.snapshot.sessionPath;
+    this.update({ stateLoaded: false, historyLoaded: false });
+
+    const swRes = await this.sendRpc(rpc.switchSession(forkData.path)).catch(() => null);
+    if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "branch_failed" };
+    const swData = asRecord(swRes?.data);
+    if (!swRes?.success || swData?.cancelled === true) {
+      if (this.snapshot.phase === "connected") {
+        this.update({
+          sessionId: prevSessionId,
+          sessionPath: prevSessionPath,
+          stateLoaded: true,
+          historyLoaded: true,
+        });
+      }
+      return {
+        ok: false,
+        reason: swData?.cancelled === true ? "cancelled" : "branch_failed",
+      };
+    }
+
+    this.update({
+      sessionId: typeof forkData.sessionId === "string" ? forkData.sessionId : null,
+      sessionPath: forkData.path,
+      chat: createEmptyChatState(),
+    });
+    await this.syncSessionAfterSwitch(swData, epoch);
+    if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "branch_failed" };
+    return {
+      ok: true,
+      mode: "new_session",
+      sessionId: this.snapshot.sessionId ?? forkData.sessionId ?? null,
+      sessionPath: this.snapshot.sessionPath ?? forkData.path,
+    };
   }
 
   async forkBeforeUserMessage(targetMessageId: string): Promise<{

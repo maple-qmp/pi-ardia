@@ -20,6 +20,7 @@ export interface ToolCallCardProps {
   locale: LocaleId;
   workspace?: string | null;
   aborted?: boolean;
+  defaultOpen?: boolean;
 }
 
 function formatArgs(raw: string): string {
@@ -35,11 +36,21 @@ export function ToolCallCard({
   locale,
   workspace,
   aborted = false,
+  defaultOpen = false,
 }: ToolCallCardProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(defaultOpen));
+  const prevDefaultOpenRef = useRef(Boolean(defaultOpen));
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const wasDefaultOpen = prevDefaultOpenRef.current;
+    prevDefaultOpenRef.current = Boolean(defaultOpen);
+    if (defaultOpen && !wasDefaultOpen) {
+      setOpen(true);
+    }
+  }, [defaultOpen]);
 
   const isInFlight = tool.status === "running" || tool.status === "pending";
   const isAbortedInFlight = Boolean(aborted && isInFlight);

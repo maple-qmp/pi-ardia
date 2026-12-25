@@ -8,12 +8,14 @@ import {
   replayLiveEvents,
 } from "../src/sidepanel/lib/chat-state.ts";
 import {
+  canBranchFromMessage,
   canEditUserMessage,
   canRetryAssistantMessage,
   findPrecedingUserMessage,
   formatMessageTimestamp,
   isLastAssistantInTurn,
   matchForkEntryId,
+  resolveActiveBranchEntryId,
   shouldShowAssistantFooter,
 } from "../src/sidepanel/lib/message-actions.ts";
 import { canUnlockComposer } from "../src/sidepanel/lib/session-loading.ts";
@@ -724,4 +726,209 @@ test("applyRpcEvent records thinkingStartedAt and computes thinkingDurationMs wh
     message: { role: "assistant", content: [{ type: "text", text: "Answer" }] },
   });
   assert.equal(state.messages[0]!.thinkingDurationMs, settledDuration);
+});
+
+test("resolveActiveBranchEntryId tracks active branch, handles compaction, and distinguishes assistant steps", () => {
+  const entries = [
+    {
+      type: "message",
+      id: "e-u1",
+      parentId: null,
+      message: {
+        role: "user",
+        content: "First\n\n<pi-ardia-browser-context>\nurl: https://example.com\n</pi-ardia-browser-context>",
+      },
+    },
+    // Abandoned branch off e-u1 — must be ignored when leafId is on the main branch.
+    {
+      type: "message",
+      id: "e-a1-dead",
+      parentId: "e-u1",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Dead answer" }],
+      },
+    },
+    // Active branch off e-u1: intermediate tool call + final answer.
+    {
+      type: "message",
+      id: "e-a1-tool",
+      parentId: "e-u1",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "tc-1", name: "read", arguments: { path: "a.ts" } },
+        ],
+      },
+    },
+    {
+      type: "message",
+      id: "e-tr1",
+      parentId: "e-a1-tool",
+      message: { role: "toolResult", toolCallId: "tc-1", content: [{ type: "text", text: "ok" }] },
+    },
+    {
+      type: "message",
+      id: "e-a1-final",
+      parentId: "e-tr1",
+      message: { role: "assistant", content: [{ type: "text", text: "Final reply 1" }] },
+    },
+    {
+      type: "compaction",
+      id: "e-cmp",
+      parentId: "e-a1-final",
+      firstKeptEntryId: "e-a1-final",
+      summary: "summary",
+    },
+    {
+      type: "message",
+      id: "e-u2",
+      parentId: "e-cmp",
+      message: { role: "user", content: "Second" },
+    },
+    {
+      type: "message",
+      id: "e-a2",
+      parentId: "e-u2",
+      message: { role: "assistant", content: [{ type: "text", text: "Reply 2" }] },
+    },
+  ];
+
+  // Full history matching (before compaction filter or matching active path).
+  const postCompactMessages = [
+    {
+      id: "m-a1-final",
+      role: "assistant" as const,
+      text: "Final reply 1",
+      thinking: "",
+      toolCalls: [],
+      timestamp: 1000,
+    },
+    {
+      id: "m-u2",
+      role: "user" as const,
+      text: "Second",
+      thinking: "",
+      toolCalls: [],
+      timestamp: 2000,
+    },
+    {
+      id: "m-a2",
+      role: "assistant" as const,
+      text: "Reply 2",
+      thinking: "",
+      toolCalls: [],
+      timestamp: 3000,
+    },
+  ];
+  assert.equal(resolveActiveBranchEntryId(entries, "e-a2", postCompactMessages, "m-a1-final"), "e-a1-final");
+  assert.equal(resolveActiveBranchEntryId(entries, "e-a2", postCompactMessages, "m-u2"), "e-u2");
+  assert.equal(resolveActiveBranchEntryId(entries, "e-a2", postCompactMessages, "m-a2"), "e-a2");
+
+  // Without compaction: distinguishes tool-call assistant step from final assistant step, ignores dead branch.
+  const preCompactEntries = entries.slice(0, 5);
+  const preCompactMessages = [
+    {
+      id: "mu1",
+      role: "user" as const,
+      text: "First",
+      thinking: "",
+      toolCalls: [],
+      timestamp: 100,
+    },
+    {
+      id: "ma1-tool",
+      role: "assistant" as const,
+      text: "",
+      thinking: "",
+      toolCalls: [{ id: "tc-1", name: "read", args: '{"path":"a.ts"}', status: "success" as const }],
+      timestamp: 200,
+    },
+    {
+      id: "ma1-final",
+      role: "assistant" as const,
+      text: "Final reply 1",
+      thinking: "",
+      toolCalls: [],
+      timestamp: 300,
+    },
+  ];
+  assert.equal(resolveActiveBranchEntryId(preCompactEntries, "e-a1-final", preCompactMessages, "mu1"), "e-u1");
+  assert.equal(resolveActiveBranchEntryId(preCompactEntries, "e-a1-final", preCompactMessages, "ma1-tool"), "e-a1-tool");
+  assert.equal(resolveActiveBranchEntryId(preCompactEntries, "e-a1-final", preCompactMessages, "ma1-final"), "e-a1-final");
+  assert.equal(resolveActiveBranchEntryId(preCompactEntries, "e-a1-final", preCompactMessages, "missing"), null);
+
+  // canBranchFromMessage gating.
+  assert.equal(
+    canBranchFromMessage({ composerUnlocked: true, isStreaming: false, message: preCompactMessages[0]! }),
+    true,
+  );
+  assert.equal(
+    canBranchFromMessage({ composerUnlocked: true, isStreaming: false, message: preCompactMessages[2]! }),
+    true,
+  );
+  assert.equal(
+    canBranchFromMessage({ composerUnlocked: true, isStreaming: true, message: preCompactMessages[2]! }),
+    false,
+  );
+  assert.equal(
+    canBranchFromMessage({ composerUnlocked: false, isStreaming: false, message: preCompactMessages[2]! }),
+    false,
+  );
+  assert.equal(
+    canBranchFromMessage({
+      composerUnlocked: true,
+      isStreaming: false,
+      message: { ...preCompactMessages[2]!, streaming: true },
+    }),
+    false,
+  );
+});
+
+test("applyRpcEvent tracks interactive extension_ui_request in pendingInteraction and clears on turn settle", () => {
+  let state = createEmptyChatState();
+  // Non-interactive notifications must not set pendingInteraction.
+  state = applyRpcEvent(state, {
+    type: "extension_ui_request",
+    id: "ui-note",
+    method: "notify",
+    message: "Info",
+  });
+  assert.equal(state.pendingInteraction ?? null, null);
+  assert.equal(state.messages.length, 0);
+
+  // Interactive confirm request sets pendingInteraction without mutating messages.
+  state = applyRpcEvent(state, {
+    type: "extension_ui_request",
+    id: "ui-confirm",
+    method: "confirm",
+    title: "Approve write?",
+    message: "Write config.json",
+  });
+  assert.deepEqual(state.pendingInteraction, {
+    id: "ui-confirm",
+    method: "confirm",
+    title: "Approve write?",
+    message: "Write config.json",
+  });
+  assert.equal(state.messages.length, 0);
+
+  // Select request replaces pendingInteraction with options.
+  state = applyRpcEvent(state, {
+    type: "extension_ui_request",
+    id: "ui-select",
+    method: "select",
+    title: "Choose mode",
+    options: ["Fast", "Safe"],
+  });
+  assert.deepEqual(state.pendingInteraction, {
+    id: "ui-select",
+    method: "select",
+    title: "Choose mode",
+    options: ["Fast", "Safe"],
+  });
+
+  // agent_settled clears pendingInteraction.
+  state = applyRpcEvent(state, { type: "agent_settled" });
+  assert.equal(state.pendingInteraction, null);
 });

@@ -16,9 +16,15 @@ import {
   statSync,
   unlinkSync,
   appendFileSync,
+  writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
-import type { SessionInfo, SessionReferenceSummary } from "../shared/protocol.ts";
+import { randomBytes, randomUUID } from "node:crypto";
+import type {
+  BranchInSessionResult,
+  ForkSessionFromEntryResult,
+  SessionInfo,
+  SessionReferenceSummary,
+} from "../shared/protocol.ts";
 import { compactHistoryEntry } from "../shared/agent-stop.ts";
 import { stripBrowserContext } from "../shared/context-engine.ts";
 import { samePath, isWindowsPath } from "../shared/paths.ts";
@@ -543,6 +549,7 @@ export function readSessionSummary(
   let sessionName: string | undefined;
   let updatedAt: number | undefined;
   let leafId: string | undefined;
+  let leafIsBranchMarker = false;
 
   const nodesById = new Map<string, SummaryNode>();
   const orderedMessages: Array<{ label: "User:" | "Assistant:"; text: string }> = [];
@@ -614,8 +621,15 @@ export function readSessionSummary(
           ...(label && text ? { label, text } : {}),
         };
         nodesById.set(id, node);
-        if (entry.type === "message" || (parentId !== undefined && nodesById.has(parentId))) {
+        const isBranchMarker =
+          entry.type === "custom" && entry.customType === "pi-ardia:branch";
+        if (
+          isBranchMarker ||
+          entry.type === "message" ||
+          (parentId !== undefined && nodesById.has(parentId))
+        ) {
           leafId = id;
+          leafIsBranchMarker = isBranchMarker;
         }
       }
     });
@@ -646,7 +660,8 @@ export function readSessionSummary(
   }
 
   // Fall back to orderedMessages for legacy files where messages lack id/parentId.
-  if (quoted.length === 0 && orderedMessages.length > 0) {
+  // Never fall back when the active leaf is an explicit root branch marker.
+  if (quoted.length === 0 && orderedMessages.length > 0 && !leafIsBranchMarker) {
     quoted = orderedMessages;
   }
 
@@ -823,6 +838,273 @@ function sessionTail(fd: number, size: number) {
     end = start;
   }
   return { parentId: entryId(Buffer.alloc(0)), needsNewline };
+}
+
+function generateShortEntryId(existingIds: { has(id: string): boolean }): string {
+  for (let i = 0; i < 16; i += 1) {
+    const candidate = randomBytes(4).toString("hex");
+    if (!existingIds.has(candidate)) return candidate;
+  }
+  return randomUUID();
+}
+
+function extractUserEntryText(entry: Record<string, unknown>): string | undefined {
+  if (entry.type !== "message") return undefined;
+  const msg = entry.message as { role?: unknown; content?: unknown } | undefined;
+  if (!msg || typeof msg !== "object" || msg.role !== "user") return undefined;
+  const text = extractSummaryText(msg.content, true);
+  return text || undefined;
+}
+
+/**
+ * Append a non-LLM `custom` marker (`pi-ardia:branch`) whose `parentId` points
+ * before (or at) `entryId`. Opening the file via `pi` `switch_session` sets
+ * `leafId` to the appended entry while preserving every prior branch in-place.
+ */
+export function branchSessionInPlace(
+  targetPath: string,
+  entryId: string,
+  position: "before" | "at" = "before",
+  allowedRoot: string = defaultSessionDir(),
+): BranchInSessionResult {
+  const safePath = assertSessionPathWithinRoot(targetPath, allowedRoot);
+  if (!existsSync(safePath)) {
+    throw new Error("session not found");
+  }
+  if (typeof entryId !== "string" || entryId.trim().length === 0) {
+    throw new Error("invalid entry id");
+  }
+
+  let sessionId: string | undefined;
+  const byId = new Map<string, Record<string, unknown>>();
+  scanSessionLines(safePath, (line) => {
+    const entry = parseSessionLine(line);
+    if (!entry) return;
+    if (entry.type === "session") {
+      if (typeof entry.id === "string" && entry.id.length > 0) {
+        sessionId = entry.id;
+      }
+      return;
+    }
+    if (typeof entry.id === "string" && entry.id.length > 0) {
+      byId.set(entry.id, entry);
+    }
+  });
+
+  const target = byId.get(entryId);
+  if (!target) {
+    throw new Error("entry not found");
+  }
+
+  const branchParentId =
+    position === "at"
+      ? entryId
+      : typeof target.parentId === "string" && target.parentId.length > 0
+        ? target.parentId
+        : null;
+  const text = extractUserEntryText(target);
+  const branchEntryId = generateShortEntryId(byId);
+
+  let fd: number;
+  try {
+    fd = openSync(safePath, fsConstants.O_RDWR | fsConstants.O_APPEND);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error("session not found");
+    }
+    throw error;
+  }
+
+  try {
+    const size = fstatSync(fd).size;
+    const { needsNewline } = sessionTail(fd, size);
+    if (fstatSync(fd).size !== size) throw new Error("SESSION_TAIL_CHANGED");
+    const record = {
+      type: "custom",
+      id: branchEntryId,
+      parentId: branchParentId,
+      timestamp: new Date().toISOString(),
+      customType: "pi-ardia:branch",
+      data: { fromEntryId: entryId, position },
+    };
+    appendFileSync(fd, (needsNewline ? "\n" : "") + JSON.stringify(record) + "\n");
+  } finally {
+    infoCache.delete(safePath);
+    closeSync(fd);
+  }
+
+  return {
+    path: safePath,
+    ...(sessionId ? { sessionId } : {}),
+    branchEntryId,
+    parentId: branchParentId,
+    ...(text ? { text } : {}),
+  };
+}
+
+/**
+ * Create a new independent v3 session JSONL containing the active branch path
+ * up to (or before) `entryId`, leaving the original file untouched.
+ * Re-chains intermediate `label` entries to match `pi`'s `createBranchedSession`.
+ */
+export function createBranchedSessionFile(
+  targetPath: string,
+  entryId: string,
+  position: "before" | "at" = "at",
+  allowedRoot: string = defaultSessionDir(),
+): ForkSessionFromEntryResult {
+  const safePath = assertSessionPathWithinRoot(targetPath, allowedRoot);
+  if (!existsSync(safePath)) {
+    throw new Error("session not found");
+  }
+  if (typeof entryId !== "string" || entryId.trim().length === 0) {
+    throw new Error("invalid entry id");
+  }
+
+  let cwd: string | undefined;
+  const byId = new Map<string, Record<string, unknown>>();
+  const labelsById = new Map<string, { label: string; timestamp?: string }>();
+
+  scanSessionLines(safePath, (line) => {
+    const entry = parseSessionLine(line);
+    if (!entry) return;
+    if (entry.type === "session") {
+      if (typeof entry.cwd === "string" && entry.cwd.length > 0) {
+        cwd = entry.cwd;
+      }
+      return;
+    }
+    const id = typeof entry.id === "string" && entry.id.length > 0 ? entry.id : undefined;
+    if (id) byId.set(id, entry);
+    if (entry.type === "label" && typeof entry.targetId === "string" && entry.targetId) {
+      if (typeof entry.label === "string" && entry.label) {
+        labelsById.set(entry.targetId, {
+          label: entry.label,
+          ...(typeof entry.timestamp === "string" ? { timestamp: entry.timestamp } : {}),
+        });
+      } else {
+        labelsById.delete(entry.targetId);
+      }
+    }
+  });
+
+  const target = byId.get(entryId);
+  if (!target) {
+    throw new Error("entry not found");
+  }
+
+  const text = extractUserEntryText(target);
+  const targetLeafId =
+    position === "at"
+      ? entryId
+      : typeof target.parentId === "string" && target.parentId.length > 0
+        ? target.parentId
+        : null;
+
+  const branch: Record<string, unknown>[] = [];
+  if (targetLeafId) {
+    const reversed: Record<string, unknown>[] = [];
+    const seen = new Set<string>();
+    let cursorId: string | null = targetLeafId;
+    while (cursorId) {
+      if (seen.has(cursorId)) break;
+      seen.add(cursorId);
+      const node = byId.get(cursorId);
+      if (!node) break;
+      reversed.push(node);
+      cursorId =
+        typeof node.parentId === "string" && node.parentId.length > 0
+          ? node.parentId
+          : null;
+    }
+    branch.push(...reversed.reverse());
+  }
+
+  // Filter out label entries from chain and re-chain remaining nodes.
+  const pathWithoutLabels: Record<string, unknown>[] = [];
+  const replacementByLabelId = new Map<string, string>();
+  const pendingLabelIds: string[] = [];
+  let pathParentId: string | null = null;
+  for (const entry of branch) {
+    const id = typeof entry.id === "string" ? entry.id : "";
+    if (entry.type === "label") {
+      if (id) pendingLabelIds.push(id);
+      continue;
+    }
+    for (const labelId of pendingLabelIds) {
+      replacementByLabelId.set(labelId, id);
+    }
+    pendingLabelIds.length = 0;
+    if (entry.type === "compaction") {
+      const firstKept =
+        typeof entry.firstKeptEntryId === "string" ? entry.firstKeptEntryId : "";
+      pathWithoutLabels.push({
+        ...entry,
+        parentId: pathParentId,
+        firstKeptEntryId:
+          firstKept === id
+            ? firstKept
+            : (replacementByLabelId.get(firstKept) ?? firstKept),
+      });
+    } else {
+      pathWithoutLabels.push({ ...entry, parentId: pathParentId });
+    }
+    pathParentId = id || null;
+  }
+
+  const pathEntryIds = new Set(
+    pathWithoutLabels
+      .map((e) => (typeof e.id === "string" ? e.id : ""))
+      .filter(Boolean),
+  );
+  const existingIds = new Set<string>(pathEntryIds);
+  const labelEntries: Record<string, unknown>[] = [];
+  let tailParentId = pathParentId;
+  for (const [targetId, info] of labelsById) {
+    if (!pathEntryIds.has(targetId)) continue;
+    const labelId = generateShortEntryId(existingIds);
+    existingIds.add(labelId);
+    labelEntries.push({
+      type: "label",
+      id: labelId,
+      parentId: tailParentId,
+      timestamp: info.timestamp ?? new Date().toISOString(),
+      targetId,
+      label: info.label,
+    });
+    tailParentId = labelId;
+  }
+
+  const newSessionId = randomUUID();
+  const timestamp = new Date().toISOString();
+  const fileTimestamp = timestamp.replace(/[:.]/g, "-");
+  const candidatePath = join(dirname(safePath), `${fileTimestamp}_${newSessionId}.jsonl`);
+  const safeNewPath = assertSessionPathWithinRoot(candidatePath, allowedRoot);
+
+  const header = {
+    type: "session",
+    version: 3,
+    id: newSessionId,
+    timestamp,
+    ...(cwd ? { cwd } : {}),
+    parentSession: safePath,
+  };
+
+  const lines = [header, ...pathWithoutLabels, ...labelEntries].map((item) =>
+    JSON.stringify(item),
+  );
+  writeFileSync(safeNewPath, lines.join("\n") + "\n", {
+    encoding: "utf8",
+    flag: "wx",
+    mode: 0o600,
+  });
+  infoCache.delete(safeNewPath);
+
+  return {
+    path: safeNewPath,
+    sessionId: newSessionId,
+    ...(text ? { text } : {}),
+  };
 }
 
 function appendSessionEntry(path: string, entry: Record<string, unknown>): boolean {

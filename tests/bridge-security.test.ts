@@ -234,12 +234,19 @@ test(
       { id: "r3", type: "deleteSession", path: outsideFile },
       { id: "r4", type: "storeSession", path: outsideFile },
       { id: "r5", type: "getSessionSummary", path: outsideFile },
+      { id: "r6", type: "branchInSession", path: outsideFile, entryId: "u1", position: "before" },
+      { id: "r7", type: "forkSessionFromEntry", path: outsideFile, entryId: "a1", position: "at" },
     ]) {
       ws.send(JSON.stringify({ channel: "ide", payload: req }));
       const resp = await waitFor(
         (f) => f.channel === "ide" && f.payload.id === req.id,
       );
       assert.equal(resp.payload.ok, false, `expected ${req.type} to reject outside path`);
+      assert.equal(
+        String(resp.payload.error ?? "").includes(dir),
+        false,
+        `expected ${req.type} error to stay sanitized`,
+      );
     }
 
     // In-root session summary succeeds over IDE channel.

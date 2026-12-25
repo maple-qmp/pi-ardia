@@ -42,11 +42,22 @@ export interface ActiveStreamBuffer {
   thinkingEndedIndices: Set<number>;
 }
 
+export interface PendingExtensionInteraction {
+  id: string;
+  method: "confirm" | "select" | "input" | "editor";
+  title: string;
+  message?: string;
+  options?: string[];
+  placeholder?: string;
+  prefill?: string;
+}
+
 export interface ChatState {
   messages: ChatMessage[];
   isStreaming: boolean;
   activeStream: ActiveStreamBuffer | null;
   pendingToolStarts?: Record<string, number>;
+  pendingInteraction?: PendingExtensionInteraction | null;
   loadErrors: string[];
   systemNotice: string | null;
 }
@@ -61,6 +72,7 @@ export function createEmptyChatState(): ChatState {
     messages: [],
     isStreaming: false,
     activeStream: null,
+    pendingInteraction: null,
     loadErrors: [],
     systemNotice: null,
   };
@@ -71,7 +83,14 @@ export function resetStreamingState(state: ChatState): ChatState {
   const hasPendingTools =
     state.pendingToolStarts !== undefined &&
     Object.keys(state.pendingToolStarts).length > 0;
-  if (!state.isStreaming && !state.activeStream && !hasStreamingMessage && !hasPendingTools) {
+  const hasPendingInteraction = Boolean(state.pendingInteraction);
+  if (
+    !state.isStreaming &&
+    !state.activeStream &&
+    !hasStreamingMessage &&
+    !hasPendingTools &&
+    !hasPendingInteraction
+  ) {
     return state;
   }
   return {
@@ -79,6 +98,7 @@ export function resetStreamingState(state: ChatState): ChatState {
     isStreaming: false,
     activeStream: null,
     pendingToolStarts: undefined,
+    pendingInteraction: null,
     messages: hasStreamingMessage
       ? state.messages.map((msg) => {
           if (!msg.streaming) return msg;
@@ -423,6 +443,7 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
         isStreaming: false,
         activeStream: null,
         pendingToolStarts: undefined,
+        pendingInteraction: null,
       };
     }
 
@@ -882,6 +903,37 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
         ...state,
         systemNotice: "model_fallback",
       };
+
+    case "extension_ui_request": {
+      const method = typeof evt.method === "string" ? evt.method : "";
+      if (
+        method !== "confirm" &&
+        method !== "select" &&
+        method !== "input" &&
+        method !== "editor"
+      ) {
+        return state;
+      }
+      const id = typeof evt.id === "string" ? evt.id : "";
+      if (!id) return state;
+      const title = typeof evt.title === "string" ? evt.title : "";
+      const options = Array.isArray(evt.options)
+        ? evt.options.filter((item): item is string => typeof item === "string")
+        : undefined;
+      const interaction: PendingExtensionInteraction = {
+        id,
+        method,
+        title,
+        ...(typeof evt.message === "string" ? { message: evt.message } : {}),
+        ...(options ? { options } : {}),
+        ...(typeof evt.placeholder === "string" ? { placeholder: evt.placeholder } : {}),
+        ...(typeof evt.prefill === "string" ? { prefill: evt.prefill } : {}),
+      };
+      return {
+        ...state,
+        pendingInteraction: interaction,
+      };
+    }
 
     case "pi_stderr": {
       const line = typeof evt.line === "string" ? evt.line.trim() : "";

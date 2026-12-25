@@ -46,6 +46,8 @@ import { shouldRestartPiForNewSession } from "./rpc-recovery.ts";
 import {
   DEFAULT_SESSION_INFO_CACHE_LIMIT,
   assertSessionPathWithinRoot,
+  branchSessionInPlace,
+  createBranchedSessionFile,
   defaultSessionDir,
   deleteSessionFile,
   getSessionInfo,
@@ -807,6 +809,40 @@ export async function startBridge(
             respond(req.id ?? "", {
               ok: false,
               error: `deletion failed: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+          return;
+        case "branchInSession":
+          try {
+            const position = req.position === "at" ? "at" : "before";
+            const result = branchSessionInPlace(
+              req.path,
+              req.entryId,
+              position,
+              sessionDir,
+            );
+            respond(req.id ?? "", { ok: true, data: result });
+          } catch (err) {
+            respond(req.id ?? "", {
+              ok: false,
+              error: `branch failed: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+          return;
+        case "forkSessionFromEntry":
+          try {
+            const position = req.position === "before" ? "before" : "at";
+            const result = createBranchedSessionFile(
+              req.path,
+              req.entryId,
+              position,
+              sessionDir,
+            );
+            respond(req.id ?? "", { ok: true, data: result });
+          } catch (err) {
+            respond(req.id ?? "", {
+              ok: false,
+              error: `fork failed: ${err instanceof Error ? err.message : String(err)}`,
             });
           }
           return;
