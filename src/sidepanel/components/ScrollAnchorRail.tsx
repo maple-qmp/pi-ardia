@@ -1,8 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import type { LocaleId } from "../../shared/protocol.ts";
 import { t } from "../lib/i18n.ts";
 import {
+  SCROLL_ANCHOR_ACTIVE_OFFSET,
+  collectScrollAnchorCandidates,
   computeAnchorRailPositions,
+  findActiveScrollAnchorId,
   type ScrollAnchorNode,
 } from "../lib/scroll-anchors.ts";
 import { cn } from "../lib/utils.ts";
@@ -15,6 +25,7 @@ import {
 export interface ScrollAnchorRailProps {
   anchors: readonly ScrollAnchorNode[];
   locale: LocaleId;
+  viewportRef?: RefObject<HTMLDivElement | null>;
   onJumpToAnchor?: (anchor: ScrollAnchorNode) => void;
 }
 
@@ -23,6 +34,7 @@ const ACTIVE_LOCK_MS = 1200;
 export function ScrollAnchorRail({
   anchors,
   locale,
+  viewportRef,
   onJumpToAnchor,
 }: ScrollAnchorRailProps) {
   const { scrollToMessage } = useMessageScroller();
@@ -30,12 +42,43 @@ export function ScrollAnchorRail({
   const visibility = useMessageScrollerVisibility();
   const railRef = useRef<HTMLElement | null>(null);
   const lockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const measureFrameRef = useRef<number | null>(null);
   const [railHeight, setRailHeight] = useState(320);
   const [lockedId, setLockedId] = useState<string | null>(null);
+  const [measuredActiveId, setMeasuredActiveId] = useState<string | null>(null);
 
   const visible =
     anchors.length >= 2 ||
     (anchors.length === 1 && (scrollable.start || scrollable.end));
+
+  const measureActiveAnchor = useCallback(() => {
+    const viewport = viewportRef?.current;
+    if (!viewport) {
+      setMeasuredActiveId(null);
+      return;
+    }
+    const candidates = collectScrollAnchorCandidates(viewport);
+    if (candidates.length === 0) {
+      setMeasuredActiveId(null);
+      return;
+    }
+    const viewportTop = viewport.getBoundingClientRect().top;
+    const nextId = findActiveScrollAnchorId(
+      candidates,
+      viewportTop,
+      SCROLL_ANCHOR_ACTIVE_OFFSET,
+    );
+    setMeasuredActiveId((prev) => (prev === nextId ? prev : nextId));
+  }, [viewportRef]);
+
+  const scheduleMeasureActiveAnchor = useCallback(() => {
+    if (typeof window === "undefined") return;
+    if (measureFrameRef.current !== null) return;
+    measureFrameRef.current = window.requestAnimationFrame(() => {
+      measureFrameRef.current = null;
+      measureActiveAnchor();
+    });
+  }, [measureActiveAnchor]);
 
   useEffect(() => {
     const el = railRef.current;
@@ -48,6 +91,37 @@ export function ScrollAnchorRail({
     ro.observe(el);
     return () => ro.disconnect();
   }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const viewport = viewportRef?.current;
+    if (!viewport) return;
+    viewport.addEventListener("scroll", scheduleMeasureActiveAnchor, {
+      passive: true,
+    });
+    return () => {
+      viewport.removeEventListener("scroll", scheduleMeasureActiveAnchor);
+    };
+  }, [visible, viewportRef, scheduleMeasureActiveAnchor]);
+
+  const anchorSignature = useMemo(
+    () => anchors.map((a) => a.messageId).join("\0"),
+    [anchors],
+  );
+
+  useEffect(() => {
+    if (!visible) return;
+    scheduleMeasureActiveAnchor();
+  }, [visible, anchorSignature, visibility, scheduleMeasureActiveAnchor]);
+
+  useEffect(() => {
+    return () => {
+      if (measureFrameRef.current !== null) {
+        window.cancelAnimationFrame(measureFrameRef.current);
+        measureFrameRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -65,6 +139,9 @@ export function ScrollAnchorRail({
 
   const activeId = useMemo(() => {
     if (lockedId && anchors.some((a) => a.messageId === lockedId)) return lockedId;
+    if (measuredActiveId && anchors.some((a) => a.messageId === measuredActiveId)) {
+      return measuredActiveId;
+    }
     if (
       visibility.currentAnchorId &&
       anchors.some((a) => a.messageId === visibility.currentAnchorId)
@@ -78,7 +155,14 @@ export function ScrollAnchorRail({
       return anchors[anchors.length - 1]!.messageId;
     }
     return anchors[0]?.messageId ?? null;
-  }, [anchors, lockedId, scrollable.end, visibility.currentAnchorId, visibility.visibleMessageIds]);
+  }, [
+    anchors,
+    lockedId,
+    measuredActiveId,
+    scrollable.end,
+    visibility.currentAnchorId,
+    visibility.visibleMessageIds,
+  ]);
 
   if (!visible) return null;
 

@@ -4,6 +4,14 @@ import { stripBrowserContext } from "../../shared/context-engine.ts";
 import { summarizeUserMessageText } from "../../shared/skill-blocks.ts";
 import type { ChatMessage } from "./chat-state.ts";
 
+export const SCROLL_ANCHOR_TOP_MARGIN = 16;
+export const SCROLL_ANCHOR_PEEK_OFFSET = 64;
+export const SCROLL_ANCHOR_ALIGN_TOLERANCE = 4;
+export const SCROLL_ANCHOR_ACTIVE_OFFSET =
+  SCROLL_ANCHOR_TOP_MARGIN +
+  SCROLL_ANCHOR_PEEK_OFFSET +
+  SCROLL_ANCHOR_ALIGN_TOLERANCE;
+
 export interface ScrollAnchorNode {
   index: number;
   messageId: string;
@@ -85,6 +93,26 @@ export function buildScrollAnchorNodes(
   return nodes;
 }
 
+export function collectScrollAnchorCandidates(
+  viewport: Pick<HTMLElement, "querySelectorAll">,
+): ScrollAnchorCandidate[] {
+  const elements = viewport.querySelectorAll<HTMLElement>(
+    '[data-slot="message-scroller-item"][data-scroll-anchor="true"][data-message-id]',
+  );
+  const candidates: ScrollAnchorCandidate[] = [];
+  for (const el of elements) {
+    const messageId = el.dataset.messageId;
+    if (!messageId) continue;
+    const rect = el.getBoundingClientRect();
+    candidates.push({
+      messageId,
+      top: rect.top,
+      bottom: rect.bottom,
+    });
+  }
+  return candidates;
+}
+
 /**
  * Choose the active scroll anchor matching `pi-web/lib/chat-scroll-position.ts`:
  * the last candidate whose `top` sits at or above `viewportTop + peekOffset`,
@@ -93,7 +121,7 @@ export function buildScrollAnchorNodes(
 export function findActiveScrollAnchorId(
   candidates: readonly ScrollAnchorCandidate[],
   viewportTop: number,
-  peekOffset = 64,
+  peekOffset = SCROLL_ANCHOR_PEEK_OFFSET,
 ): string | null {
   let candidate = candidates[0];
   for (const item of candidates) {

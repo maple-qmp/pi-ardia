@@ -9,7 +9,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { LocaleId } from "../src/shared/protocol.ts";
 import type { ChatMessage } from "../src/sidepanel/lib/chat-state.ts";
 import {
+  SCROLL_ANCHOR_ACTIVE_OFFSET,
+  SCROLL_ANCHOR_PEEK_OFFSET,
+  SCROLL_ANCHOR_TOP_MARGIN,
   buildScrollAnchorNodes,
+  collectScrollAnchorCandidates,
   computeAnchorRailPositions,
   findActiveScrollAnchorId,
   isNearBottom,
@@ -201,4 +205,127 @@ test("MessageList renders left ScrollAnchorRail before viewport for multi-turn c
     }),
   );
   assert.equal(singleTurnHtml.includes('data-slot="scroll-anchor-rail"'), false);
+});
+
+test("collectScrollAnchorCandidates and SCROLL_ANCHOR_ACTIVE_OFFSET select newly anchored turn with subpixel rounding", () => {
+  const viewport = {
+    querySelectorAll: () =>
+      [
+        {
+          dataset: { messageId: "u1" },
+          getBoundingClientRect: () => ({ top: -180, bottom: -120 }),
+        },
+        {
+          dataset: { messageId: "u2" },
+          getBoundingClientRect: () => ({ top: -40, bottom: 20 }),
+        },
+        {
+          dataset: { messageId: "u3" },
+          // Anchored by MessageScroller at viewportTop(20) + topMargin(16) + peek(64) + subpixel rounding(0.8) = 100.8
+          getBoundingClientRect: () => ({
+            top: 20 + SCROLL_ANCHOR_TOP_MARGIN + SCROLL_ANCHOR_PEEK_OFFSET + 0.8,
+            bottom: 150,
+          }),
+        },
+      ] as unknown as NodeListOf<HTMLElement>,
+  };
+
+  const candidates = collectScrollAnchorCandidates(viewport);
+  assert.equal(candidates.length, 3);
+  assert.equal(
+    findActiveScrollAnchorId(candidates, 20, SCROLL_ANCHOR_ACTIVE_OFFSET),
+    "u3",
+  );
+  // Scrolling down so u3 is well below the anchor line keeps u2 active.
+  assert.equal(
+    findActiveScrollAnchorId(
+      [
+        { messageId: "u1", top: -300, bottom: -240 },
+        { messageId: "u2", top: -40, bottom: 20 },
+        { messageId: "u3", top: 220, bottom: 280 },
+      ],
+      20,
+      SCROLL_ANCHOR_ACTIVE_OFFSET,
+    ),
+    "u2",
+  );
+});
+
+test("MessageList aligns scroller top spacing and keeps stable MessageScrollerItem ids across TurnGroupRow transition", async (t) => {
+  const cacheRoot = resolve("node_modules/.cache");
+  mkdirSync(cacheRoot, { recursive: true });
+  const dir = mkdtempSync(join(cacheRoot, "pi-ardia-rail-stable-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const { MessageList } = await bundleAndImport<{
+    MessageList: ComponentType<{
+      sessionKey?: string;
+      messages: ChatMessage[];
+      locale: LocaleId;
+      hideThinkingBlock?: boolean;
+      isStreaming?: boolean;
+    }>;
+  }>(dir, "src/sidepanel/components/MessageList.tsx", "message-list-stable");
+
+  const singleStepHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "stable-1",
+      locale: "zh-CN",
+      isStreaming: true,
+      messages: [
+        makeMsg({ id: "u1", role: "user", text: "First" }),
+        makeMsg({ id: "a1", role: "assistant", text: "Answer 1" }),
+        makeMsg({ id: "u2", role: "user", text: "Second" }),
+        makeMsg({ id: "a2", role: "assistant", thinking: "Thinking...", streaming: true }),
+      ],
+    }),
+  );
+
+  // Content uses pt-0 pb-4 with first:mt-4 on items so scrollMargin=16 matches MessageScroller visibility.
+  assert.match(singleStepHtml, /data-slot="message-scroller-content"[^>]*class="[^"]*pt-0 pb-4/);
+  assert.ok(singleStepHtml.includes('data-message-id="a2"'));
+
+  // Trailing newly sent user message must be the last MessageScrollerItem so MessageScroller
+  // detects and anchors to it natively instead of scanning a trailing placeholder.
+  const trailingUserHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "stable-1",
+      locale: "zh-CN",
+      isStreaming: true,
+      messages: [
+        makeMsg({ id: "u1", role: "user", text: "First" }),
+        makeMsg({ id: "a1", role: "assistant", text: "Answer 1" }),
+        makeMsg({ id: "u2", role: "user", text: "Second" }),
+      ],
+    }),
+  );
+  const lastMsgIdMatch = [...trailingUserHtml.matchAll(/data-message-id="([^"]+)"/g)].at(-1);
+  assert.equal(lastMsgIdMatch?.[1], "u2");
+
+  const multiStepHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "stable-1",
+      locale: "zh-CN",
+      isStreaming: true,
+      messages: [
+        makeMsg({ id: "u1", role: "user", text: "First" }),
+        makeMsg({ id: "a1", role: "assistant", text: "Answer 1" }),
+        makeMsg({ id: "u2", role: "user", text: "Second" }),
+        makeMsg({
+          id: "a2",
+          role: "assistant",
+          thinking: "Thinking...",
+          toolCalls: [{ id: "tc1", name: "read", args: "{}", status: "running" }],
+          streaming: true,
+        }),
+      ],
+    }),
+  );
+
+  assert.ok(multiStepHtml.includes('data-slot="turn-execution-group"'));
+  assert.ok(multiStepHtml.includes('data-message-id="a2"'));
+  assert.equal(
+    singleStepHtml.split('data-slot="message-scroller-item"').length,
+    multiStepHtml.split('data-slot="message-scroller-item"').length,
+  );
 });

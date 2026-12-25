@@ -29,6 +29,7 @@ import {
   shouldShowAssistantFooter,
 } from "../lib/message-actions.ts";
 import {
+  SCROLL_ANCHOR_TOP_MARGIN,
   buildScrollAnchorNodes,
   isNearBottom,
   shouldDetachAutoScroll,
@@ -251,99 +252,93 @@ const UserMessageRow = memo(function UserMessageRow({
   const ts = formatMessageTimestamp(msg.timestamp);
 
   return (
-    <MessageScrollerItem messageId={msg.id} scrollAnchor>
-      <Message align="end">
-        <MessageContent className="gap-1">
-          {hasSkills ? (
-            <Bubble align="end" variant="secondary" className="max-w-[88%]">
-              <BubbleContent className="flex flex-col gap-2 rounded-2xl rounded-br-md border-border/60 text-[16.5px] shadow-2xs">
-                <UserSkillBlocks
-                  skills={parsedSkills.skills}
-                  userText={parsedSkills.userText}
-                  locale={locale}
-                />
-              </BubbleContent>
-            </Bubble>
-          ) : (
-            <Bubble align="end" variant="secondary">
-              <BubbleContent className="whitespace-pre-wrap rounded-2xl rounded-br-md border-border/60 text-[16.5px] shadow-2xs">
-                {cleanText}
-              </BubbleContent>
-            </Bubble>
+    <Message align="end">
+      <MessageContent className="gap-1">
+        {hasSkills ? (
+          <Bubble align="end" variant="secondary" className="max-w-[88%]">
+            <BubbleContent className="flex flex-col gap-2 rounded-2xl rounded-br-md border-border/60 text-[16.5px] shadow-2xs">
+              <UserSkillBlocks
+                skills={parsedSkills.skills}
+                userText={parsedSkills.userText}
+                locale={locale}
+              />
+            </BubbleContent>
+          </Bubble>
+        ) : (
+          <Bubble align="end" variant="secondary">
+            <BubbleContent className="whitespace-pre-wrap rounded-2xl rounded-br-md border-border/60 text-[16.5px] shadow-2xs">
+              {cleanText}
+            </BubbleContent>
+          </Bubble>
+        )}
+        <MessageFooter
+          className={cn(
+            "gap-1.5 px-1 text-[13.5px] font-normal text-muted-foreground/75 transition-opacity",
+            isCopied || isEditingBranch || isForkingBranch
+              ? "opacity-100"
+              : "opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100",
           )}
-          <MessageFooter
-            className={cn(
-              "gap-1.5 px-1 text-[13.5px] font-normal text-muted-foreground/75 transition-opacity",
-              isCopied || isEditingBranch || isForkingBranch
-                ? "opacity-100"
-                : "opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100",
-            )}
-          >
-            {ts.label && (
-              <time dateTime={new Date(msg.timestamp).toISOString()} title={ts.full}>
-                {ts.label}
-              </time>
-            )}
-            <div className="flex shrink-0 items-center gap-0.5">
+        >
+          {ts.label && (
+            <time dateTime={new Date(msg.timestamp).toISOString()} title={ts.full}>
+              {ts.label}
+            </time>
+          )}
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onCopy(msg.id, copyText)}
+              className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground cursor-pointer"
+              aria-label={t(locale, "copyMessage")}
+              title={isCopied ? t(locale, "copied") : t(locale, "copy")}
+            >
+              {isCopied ? (
+                <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+            </button>
+            {hasEditHandler && onEdit && (
               <button
                 type="button"
-                onClick={() => onCopy(msg.id, copyText)}
-                className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground cursor-pointer"
-                aria-label={t(locale, "copyMessage")}
-                title={isCopied ? t(locale, "copied") : t(locale, "copy")}
+                disabled={!editable || branchDisabled}
+                onClick={() => onEdit(msg.id)}
+                className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                aria-label={t(locale, "editFromHere")}
+                title={t(locale, "editFromHereTitle")}
               >
-                {isCopied ? (
-                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                {isEditingBranch ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
                 ) : (
-                  <Copy className="h-3 w-3" />
+                  <Pencil className="h-3 w-3" />
                 )}
               </button>
-              {hasEditHandler && onEdit && (
-                <button
-                  type="button"
-                  disabled={!editable || branchDisabled}
-                  onClick={() => onEdit(msg.id)}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                  aria-label={t(locale, "editFromHere")}
-                  title={t(locale, "editFromHereTitle")}
-                >
-                  {isEditingBranch ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Pencil className="h-3 w-3" />
-                  )}
-                </button>
-              )}
-              {hasForkHandler && onFork && (
-                <button
-                  type="button"
-                  disabled={!forkable || branchDisabled}
-                  onClick={() => onFork(msg.id)}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                  aria-label={t(locale, "newSessionFromMessage")}
-                  title={t(locale, "newSessionFromMessageTitle")}
-                >
-                  {isForkingBranch ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <GitFork className="h-3 w-3" />
-                  )}
-                </button>
-              )}
-            </div>
-          </MessageFooter>
-        </MessageContent>
-      </Message>
-    </MessageScrollerItem>
+            )}
+            {hasForkHandler && onFork && (
+              <button
+                type="button"
+                disabled={!forkable || branchDisabled}
+                onClick={() => onFork(msg.id)}
+                className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                aria-label={t(locale, "newSessionFromMessage")}
+                title={t(locale, "newSessionFromMessageTitle")}
+              >
+                {isForkingBranch ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <GitFork className="h-3 w-3" />
+                )}
+              </button>
+            )}
+          </div>
+        </MessageFooter>
+      </MessageContent>
+    </Message>
   );
 });
 
 const SystemMessageRow = memo(function SystemMessageRow({ msg }: { msg: ChatMessage }) {
-  return (
-    <MessageScrollerItem messageId={msg.id}>
-      <SystemBanner msg={msg} />
-    </MessageScrollerItem>
-  );
+  return <SystemBanner msg={msg} />;
 });
 
 const AssistantMessageRow = memo(function AssistantMessageRow({
@@ -351,7 +346,6 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   locale,
   workspace,
   hideThinkingBlock,
-  scrollAnchor,
   showFooter,
   retryable,
   branchable,
@@ -369,7 +363,6 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   locale: LocaleId;
   workspace?: string | null;
   hideThinkingBlock: boolean;
-  scrollAnchor: boolean;
   showFooter: boolean;
   retryable: boolean;
   branchable: boolean;
@@ -387,72 +380,70 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   const hasTrace = showThinking || msg.toolCalls.length > 0;
 
   return (
-    <MessageScrollerItem messageId={msg.id} scrollAnchor={scrollAnchor}>
-      <Message align="start">
-        <MessageContent className="gap-2.5">
-          {hasTrace && (
-            <Trace>
-              {showThinking && (
-                <ThinkingBlock
-                  text={msg.thinking}
-                  streaming={Boolean(msg.streaming && !msg.thinkingDone)}
-                  durationMs={msg.thinkingDurationMs}
-                  locale={locale}
-                />
-              )}
-              {msg.toolCalls.map((tool) => (
-                <ToolCallCard
-                  key={tool.id}
-                  tool={tool}
-                  locale={locale}
-                  workspace={workspace}
-                  aborted={msg.aborted}
-                />
-              ))}
-            </Trace>
-          )}
-
-          {msg.text && (
-            <MarkdownRenderer
-              content={msg.text}
-              locale={locale}
-              streaming={Boolean(msg.streaming)}
-            />
-          )}
-
-          {msg.streaming &&
-            !msg.text &&
-            msg.toolCalls.length === 0 &&
-            !showThinking && (
-              <div className="flex items-center gap-1 py-1">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground/60" />
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground/60 [animation-delay:150ms]" />
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground/60 [animation-delay:300ms]" />
-              </div>
+    <Message align="start">
+      <MessageContent className="gap-2.5">
+        {hasTrace && (
+          <Trace>
+            {showThinking && (
+              <ThinkingBlock
+                text={msg.thinking}
+                streaming={Boolean(msg.streaming && !msg.thinkingDone)}
+                durationMs={msg.thinkingDurationMs}
+                locale={locale}
+              />
             )}
+            {msg.toolCalls.map((tool) => (
+              <ToolCallCard
+                key={tool.id}
+                tool={tool}
+                locale={locale}
+                workspace={workspace}
+                aborted={msg.aborted}
+              />
+            ))}
+          </Trace>
+        )}
 
-          {msg.errorMessage && <ErrorBanner message={msg.errorMessage} />}
-          {msg.aborted && <AbortedBadge locale={locale} />}
-
-          <AssistantFooterView
-            msg={msg}
+        {msg.text && (
+          <MarkdownRenderer
+            content={msg.text}
             locale={locale}
-            showFooter={showFooter}
-            retryable={retryable}
-            branchable={branchable}
-            isCopied={isCopied}
-            isRetryingBranch={isRetryingBranch}
-            isForkingBranch={isForkingBranch}
-            branchDisabled={branchDisabled}
-            hasRetryHandler={hasRetryHandler}
-            hasForkHandler={hasForkHandler}
-            onCopy={onCopy}
-            onRetry={onRetry}
-            onFork={onFork}
+            streaming={Boolean(msg.streaming)}
           />
-        </MessageContent>
-      </Message>
-    </MessageScrollerItem>
+        )}
+
+        {msg.streaming &&
+          !msg.text &&
+          msg.toolCalls.length === 0 &&
+          !showThinking && (
+            <div className="flex items-center gap-1 py-1">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground/60" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground/60 [animation-delay:150ms]" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground/60 [animation-delay:300ms]" />
+            </div>
+          )}
+
+        {msg.errorMessage && <ErrorBanner message={msg.errorMessage} />}
+        {msg.aborted && <AbortedBadge locale={locale} />}
+
+        <AssistantFooterView
+          msg={msg}
+          locale={locale}
+          showFooter={showFooter}
+          retryable={retryable}
+          branchable={branchable}
+          isCopied={isCopied}
+          isRetryingBranch={isRetryingBranch}
+          isForkingBranch={isForkingBranch}
+          branchDisabled={branchDisabled}
+          hasRetryHandler={hasRetryHandler}
+          hasForkHandler={hasForkHandler}
+          onCopy={onCopy}
+          onRetry={onRetry}
+          onFork={onFork}
+        />
+      </MessageContent>
+    </Message>
   );
 });
 
@@ -462,7 +453,6 @@ interface TurnGroupRowProps {
   item: TurnGroupRenderItem;
   locale: LocaleId;
   workspace?: string | null;
-  scrollAnchor: boolean;
   hasPendingInteraction: boolean;
   showFooter: boolean;
   retryable: boolean;
@@ -517,7 +507,6 @@ const TurnGroupRow = memo(
     item,
     locale,
     workspace,
-    scrollAnchor,
     hasPendingInteraction,
     showFooter,
     retryable,
@@ -534,76 +523,73 @@ const TurnGroupRow = memo(
   }: TurnGroupRowProps) {
     const { group, finalMessage, trailingNotices } = item;
     return (
-      <MessageScrollerItem messageId={item.anchorMessageId} scrollAnchor={scrollAnchor}>
-        <Message align="start">
-          <MessageContent className="gap-2.5">
-            <TurnExecutionGroup
-              group={group}
-              locale={locale}
-              workspace={workspace}
-              hasPendingInteraction={hasPendingInteraction}
-            />
+      <Message align="start">
+        <MessageContent className="gap-2.5">
+          <TurnExecutionGroup
+            group={group}
+            locale={locale}
+            workspace={workspace}
+            hasPendingInteraction={hasPendingInteraction}
+          />
 
-            {trailingNotices.map((notice) => {
-              if (notice.kind === "system") {
-                return (
-                  <div key={notice.message.id}>
-                    <SystemBanner msg={notice.message} />
-                  </div>
-                );
-              }
-              if (notice.kind === "assistant_error") {
-                return (
-                  <ErrorBanner
-                    key={`${notice.message.id}-err`}
-                    message={notice.message.errorMessage ?? ""}
-                  />
-                );
-              }
-              return <AbortedBadge key={`${notice.message.id}-abort`} locale={locale} />;
-            })}
-
-            {finalMessage && (
-              <>
-                {finalMessage.text && (
-                  <MarkdownRenderer
-                    content={finalMessage.text}
-                    locale={locale}
-                    streaming={Boolean(finalMessage.streaming)}
-                  />
-                )}
-                {finalMessage.errorMessage && (
-                  <ErrorBanner message={finalMessage.errorMessage} />
-                )}
-                {finalMessage.aborted && <AbortedBadge locale={locale} />}
-                <AssistantFooterView
-                  msg={finalMessage}
-                  locale={locale}
-                  showFooter={showFooter}
-                  retryable={retryable}
-                  branchable={branchable}
-                  isCopied={isCopied}
-                  isRetryingBranch={isRetryingBranch}
-                  isForkingBranch={isForkingBranch}
-                  branchDisabled={branchDisabled}
-                  hasRetryHandler={hasRetryHandler}
-                  hasForkHandler={hasForkHandler}
-                  onCopy={onCopy}
-                  onRetry={onRetry}
-                  onFork={onFork}
+          {trailingNotices.map((notice) => {
+            if (notice.kind === "system") {
+              return (
+                <div key={notice.message.id}>
+                  <SystemBanner msg={notice.message} />
+                </div>
+              );
+            }
+            if (notice.kind === "assistant_error") {
+              return (
+                <ErrorBanner
+                  key={`${notice.message.id}-err`}
+                  message={notice.message.errorMessage ?? ""}
                 />
-              </>
-            )}
-          </MessageContent>
-        </Message>
-      </MessageScrollerItem>
+              );
+            }
+            return <AbortedBadge key={`${notice.message.id}-abort`} locale={locale} />;
+          })}
+
+          {finalMessage && (
+            <>
+              {finalMessage.text && (
+                <MarkdownRenderer
+                  content={finalMessage.text}
+                  locale={locale}
+                  streaming={Boolean(finalMessage.streaming)}
+                />
+              )}
+              {finalMessage.errorMessage && (
+                <ErrorBanner message={finalMessage.errorMessage} />
+              )}
+              {finalMessage.aborted && <AbortedBadge locale={locale} />}
+              <AssistantFooterView
+                msg={finalMessage}
+                locale={locale}
+                showFooter={showFooter}
+                retryable={retryable}
+                branchable={branchable}
+                isCopied={isCopied}
+                isRetryingBranch={isRetryingBranch}
+                isForkingBranch={isForkingBranch}
+                branchDisabled={branchDisabled}
+                hasRetryHandler={hasRetryHandler}
+                hasForkHandler={hasForkHandler}
+                onCopy={onCopy}
+                onRetry={onRetry}
+                onFork={onFork}
+              />
+            </>
+          )}
+        </MessageContent>
+      </Message>
     );
   },
   (prev, next) => {
     if (
       prev.locale !== next.locale ||
       prev.workspace !== next.workspace ||
-      prev.scrollAnchor !== next.scrollAnchor ||
       prev.hasPendingInteraction !== next.hasPendingInteraction ||
       prev.showFooter !== next.showFooter ||
       prev.retryable !== next.retryable ||
@@ -656,6 +642,8 @@ export function MessageList({
 }: MessageListProps) {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevScrollTopRef = useRef(0);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const lastTailUserIdRef = useRef<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [branchingKey, setBranchingKey] = useState<string | null>(null);
   const [userDetached, setUserDetached] = useState(false);
@@ -670,11 +658,21 @@ export function MessageList({
     [anchors],
   );
   const showRailSlotPadding = anchors.length >= 2;
+  const tailMessage = messages.at(-1);
+  const tailUserId = tailMessage?.role === "user" ? tailMessage.id : null;
 
   useEffect(() => {
     setUserDetached(false);
     prevScrollTopRef.current = 0;
+    lastTailUserIdRef.current = null;
   }, [sessionKey]);
+
+  useEffect(() => {
+    if (tailUserId && tailUserId !== lastTailUserIdRef.current) {
+      lastTailUserIdRef.current = tailUserId;
+      setUserDetached(false);
+    }
+  }, [tailUserId]);
 
   const handleViewportScroll = (event: React.UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
@@ -816,15 +814,18 @@ export function MessageList({
           key={sessionKey}
           autoScroll={!userDetached}
           defaultScrollPosition="end"
+          scrollMargin={SCROLL_ANCHOR_TOP_MARGIN}
         >
           <MessageScroller className="min-h-0 flex-1">
             <div className="relative flex min-h-0 flex-1 flex-row">
               <ScrollAnchorRail
                 anchors={anchors}
                 locale={locale}
+                viewportRef={viewportRef}
                 onJumpToAnchor={handleJumpToAnchor}
               />
               <MessageScrollerViewport
+                ref={viewportRef}
                 className="min-w-0 flex-1"
                 onScroll={handleViewportScroll}
                 onWheel={handleWheel}
@@ -834,7 +835,7 @@ export function MessageList({
                 <MessageScrollerContent
                   aria-busy={isStreaming}
                   className={cn(
-                    "gap-4 py-4",
+                    "gap-4 pt-0 pb-4",
                     showRailSlotPadding ? "pl-1.5 pr-3" : "px-3",
                   )}
                 >
@@ -869,32 +870,37 @@ export function MessageList({
                       });
 
                     return (
-                      <TurnGroupRow
-                        key={item.id}
-                        item={item}
-                        locale={locale}
-                        workspace={workspace}
+                      <MessageScrollerItem
+                        key={item.anchorMessageId}
+                        messageId={item.anchorMessageId}
                         scrollAnchor={anchorIdSet.has(item.anchorMessageId)}
-                        hasPendingInteraction={
-                          item.isTrailingTurn && Boolean(pendingInteraction)
-                        }
-                        showFooter={showFooter}
-                        retryable={retryable}
-                        branchable={branchable}
-                        isCopied={finalMsg ? copiedId === finalMsg.id : false}
-                        isRetryingBranch={
-                          finalMsg ? branchingKey === `retry:${finalMsg.id}` : false
-                        }
-                        isForkingBranch={
-                          finalMsg ? branchingKey === `fork:${finalMsg.id}` : false
-                        }
-                        branchDisabled={branchDisabled}
-                        hasRetryHandler={hasRetryHandler}
-                        hasForkHandler={hasForkHandler}
-                        onCopy={handleCopySync}
-                        onRetry={hasRetryHandler ? handleRetryAction : undefined}
-                        onFork={hasForkHandler ? handleForkAction : undefined}
-                      />
+                        className="first:mt-4"
+                      >
+                        <TurnGroupRow
+                          item={item}
+                          locale={locale}
+                          workspace={workspace}
+                          hasPendingInteraction={
+                            item.isTrailingTurn && Boolean(pendingInteraction)
+                          }
+                          showFooter={showFooter}
+                          retryable={retryable}
+                          branchable={branchable}
+                          isCopied={finalMsg ? copiedId === finalMsg.id : false}
+                          isRetryingBranch={
+                            finalMsg ? branchingKey === `retry:${finalMsg.id}` : false
+                          }
+                          isForkingBranch={
+                            finalMsg ? branchingKey === `fork:${finalMsg.id}` : false
+                          }
+                          branchDisabled={branchDisabled}
+                          hasRetryHandler={hasRetryHandler}
+                          hasForkHandler={hasForkHandler}
+                          onCopy={handleCopySync}
+                          onRetry={hasRetryHandler ? handleRetryAction : undefined}
+                          onFork={hasForkHandler ? handleForkAction : undefined}
+                        />
+                      </MessageScrollerItem>
                     );
                   }
 
@@ -917,27 +923,41 @@ export function MessageList({
                         message: msg,
                       });
                     return (
-                      <UserMessageRow
+                      <MessageScrollerItem
                         key={msg.id}
-                        msg={msg}
-                        locale={locale}
-                        editable={editable}
-                        forkable={forkable}
-                        isCopied={copiedId === msg.id}
-                        isEditingBranch={branchingKey === `edit:${msg.id}`}
-                        isForkingBranch={branchingKey === `fork:${msg.id}`}
-                        branchDisabled={branchDisabled}
-                        hasEditHandler={hasEditHandler}
-                        hasForkHandler={hasForkHandler}
-                        onCopy={handleCopySync}
-                        onEdit={hasEditHandler ? handleEditAction : undefined}
-                        onFork={hasForkHandler ? handleForkAction : undefined}
-                      />
+                        messageId={msg.id}
+                        scrollAnchor
+                        className="first:mt-4"
+                      >
+                        <UserMessageRow
+                          msg={msg}
+                          locale={locale}
+                          editable={editable}
+                          forkable={forkable}
+                          isCopied={copiedId === msg.id}
+                          isEditingBranch={branchingKey === `edit:${msg.id}`}
+                          isForkingBranch={branchingKey === `fork:${msg.id}`}
+                          branchDisabled={branchDisabled}
+                          hasEditHandler={hasEditHandler}
+                          hasForkHandler={hasForkHandler}
+                          onCopy={handleCopySync}
+                          onEdit={hasEditHandler ? handleEditAction : undefined}
+                          onFork={hasForkHandler ? handleForkAction : undefined}
+                        />
+                      </MessageScrollerItem>
                     );
                   }
 
                   if (msg.role === "system") {
-                    return <SystemMessageRow key={msg.id} msg={msg} />;
+                    return (
+                      <MessageScrollerItem
+                        key={msg.id}
+                        messageId={msg.id}
+                        className="first:mt-4"
+                      >
+                        <SystemMessageRow msg={msg} />
+                      </MessageScrollerItem>
+                    );
                   }
 
                   const showFooter = shouldShowAssistantFooter({
@@ -962,30 +982,39 @@ export function MessageList({
                     });
 
                   return (
-                    <AssistantMessageRow
+                    <MessageScrollerItem
                       key={msg.id}
-                      msg={msg}
-                      locale={locale}
-                      workspace={workspace}
-                      hideThinkingBlock={hideThinkingBlock}
+                      messageId={msg.id}
                       scrollAnchor={anchorIdSet.has(msg.id)}
-                      showFooter={showFooter}
-                      retryable={retryable}
-                      branchable={branchable}
-                      isCopied={copiedId === msg.id}
-                      isRetryingBranch={branchingKey === `retry:${msg.id}`}
-                      isForkingBranch={branchingKey === `fork:${msg.id}`}
-                      branchDisabled={branchDisabled}
-                      hasRetryHandler={hasRetryHandler}
-                      hasForkHandler={hasForkHandler}
-                      onCopy={handleCopySync}
-                      onRetry={hasRetryHandler ? handleRetryAction : undefined}
-                      onFork={hasForkHandler ? handleForkAction : undefined}
-                    />
+                      className="first:mt-4"
+                    >
+                      <AssistantMessageRow
+                        msg={msg}
+                        locale={locale}
+                        workspace={workspace}
+                        hideThinkingBlock={hideThinkingBlock}
+                        showFooter={showFooter}
+                        retryable={retryable}
+                        branchable={branchable}
+                        isCopied={copiedId === msg.id}
+                        isRetryingBranch={branchingKey === `retry:${msg.id}`}
+                        isForkingBranch={branchingKey === `fork:${msg.id}`}
+                        branchDisabled={branchDisabled}
+                        hasRetryHandler={hasRetryHandler}
+                        hasForkHandler={hasForkHandler}
+                        onCopy={handleCopySync}
+                        onRetry={hasRetryHandler ? handleRetryAction : undefined}
+                        onFork={hasForkHandler ? handleForkAction : undefined}
+                      />
+                    </MessageScrollerItem>
                   );
                 })}
                 {compacting && (
-                  <MessageScrollerItem key="compacting-banner" messageId="compacting-banner">
+                  <MessageScrollerItem
+                    key="compacting-banner"
+                    messageId="compacting-banner"
+                    className="first:mt-4"
+                  >
                     <div
                       data-slot="compacting-banner"
                       className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-border bg-muted/60 px-2.5 py-1.5 text-[14px] text-muted-foreground"
@@ -999,6 +1028,7 @@ export function MessageList({
                   <MessageScrollerItem
                     key={`interaction-${pendingInteraction.id}`}
                     messageId={`interaction-${pendingInteraction.id}`}
+                    className="first:mt-4"
                   >
                     <ExtensionInteractionCard
                       interaction={pendingInteraction}
