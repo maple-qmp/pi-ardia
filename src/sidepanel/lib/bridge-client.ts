@@ -25,6 +25,7 @@ import {
   type RpcEvent,
   type SessionInfo,
   type SessionListResult,
+  type SessionReferenceSummary,
   type SlashCommandDescriptor,
   type SlashCommandSource,
   type ThemePreference,
@@ -954,6 +955,38 @@ export class BridgeClient {
       return res.ok === true;
     } catch {
       return false;
+    }
+  }
+
+  async getSessionSummary(
+    sessionPath: string,
+    opts?: { maxChars?: number; maxMessages?: number },
+  ): Promise<SessionReferenceSummary | null> {
+    if (this.snapshot.phase !== "connected") return null;
+    try {
+      const res = await this.sendIde({
+        type: "getSessionSummary",
+        path: sessionPath,
+        ...(opts?.maxChars !== undefined ? { maxChars: opts.maxChars } : {}),
+        ...(opts?.maxMessages !== undefined ? { maxMessages: opts.maxMessages } : {}),
+      });
+      if (!res.ok || !res.data || typeof res.data !== "object") return null;
+      const data = res.data as Partial<SessionReferenceSummary>;
+      if (typeof data.path !== "string" || typeof data.summary !== "string") return null;
+      return {
+        path: data.path,
+        ...(typeof data.id === "string" ? { id: data.id } : {}),
+        title: typeof data.title === "string" && data.title.trim() ? data.title : data.path,
+        ...(typeof data.cwd === "string" ? { cwd: data.cwd } : {}),
+        ...(typeof data.updatedAt === "number" ? { updatedAt: data.updatedAt } : {}),
+        summary: data.summary,
+        messageCount: typeof data.messageCount === "number" ? data.messageCount : 0,
+        omittedMessages:
+          typeof data.omittedMessages === "number" ? data.omittedMessages : 0,
+        truncated: Boolean(data.truncated),
+      };
+    } catch {
+      return null;
     }
   }
 

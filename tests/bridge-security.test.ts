@@ -233,6 +233,7 @@ test(
       { id: "r2", type: "renameSession", path: outsideFile, name: "hacked" },
       { id: "r3", type: "deleteSession", path: outsideFile },
       { id: "r4", type: "storeSession", path: outsideFile },
+      { id: "r5", type: "getSessionSummary", path: outsideFile },
     ]) {
       ws.send(JSON.stringify({ channel: "ide", payload: req }));
       const resp = await waitFor(
@@ -240,6 +241,36 @@ test(
       );
       assert.equal(resp.payload.ok, false, `expected ${req.type} to reject outside path`);
     }
+
+    // In-root session summary succeeds over IDE channel.
+    const inRootFile = join(sessionDir, "valid.jsonl");
+    writeFileSync(
+      inRootFile,
+      [
+        JSON.stringify({ type: "session", id: "valid-sum", cwd: "/repo", timestamp: "2026-12-25T00:00:00.000Z" }),
+        JSON.stringify({
+          type: "message",
+          id: "u1",
+          timestamp: "2026-12-25T00:00:01.000Z",
+          message: { role: "user", content: "Summarize me" },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "a1",
+          parentId: "u1",
+          timestamp: "2026-12-25T00:00:02.000Z",
+          message: { role: "assistant", content: [{ type: "text", text: "Here is the summary." }] },
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    ws.send(JSON.stringify({ channel: "ide", payload: { id: "r-ok", type: "getSessionSummary", path: inRootFile } }));
+    const okResp = await waitFor((f) => f.channel === "ide" && f.payload.id === "r-ok");
+    assert.equal(okResp.payload.ok, true);
+    const data = okResp.payload.data as { id?: string; summary?: string; messageCount?: number };
+    assert.equal(data.id, "valid-sum");
+    assert.equal(data.messageCount, 2);
+    assert.ok(data.summary?.includes("Here is the summary."));
 
     ws.send(
       JSON.stringify({

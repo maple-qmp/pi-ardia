@@ -51,6 +51,7 @@ import {
   getSessionInfo,
   listSessions,
   readSessionModel,
+  readSessionSummary,
   renameSessionFile,
   sessionModelArgs,
   sessionPathForId,
@@ -758,6 +759,22 @@ export async function startBridge(
             respond(req.id ?? "", {
               ok: false,
               error: `session info unavailable: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+          return;
+        case "getSessionSummary":
+          try {
+            respond(req.id ?? "", {
+              ok: true,
+              data: readSessionSummary(req.path, sessionDir, {
+                maxChars: req.maxChars,
+                maxMessages: req.maxMessages,
+              }),
+            });
+          } catch (err) {
+            respond(req.id ?? "", {
+              ok: false,
+              error: `session summary unavailable: ${err instanceof Error ? err.message : String(err)}`,
             });
           }
           return;

@@ -18,13 +18,18 @@ import {
   appendFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { SessionInfo } from "../shared/protocol.ts";
+import type { SessionInfo, SessionReferenceSummary } from "../shared/protocol.ts";
 import { compactHistoryEntry } from "../shared/agent-stop.ts";
+import { stripBrowserContext } from "../shared/context-engine.ts";
 import { samePath, isWindowsPath } from "../shared/paths.ts";
 import { createJsonlParser } from "./jsonl.ts";
 
 export const DEFAULT_SESSION_INFO_CACHE_LIMIT = 200;
 export const DEFAULT_SESSION_LIST_LIMIT = 30;
+export const DEFAULT_SESSION_SUMMARY_MAX_CHARS = 6_000;
+export const MAX_SESSION_SUMMARY_CHARS = 12_000;
+export const DEFAULT_SESSION_SUMMARY_MAX_MESSAGES = 40;
+export const MAX_SESSION_SUMMARY_MESSAGES = 100;
 
 interface SessionMetadata {
   info: SessionInfo;
@@ -437,6 +442,271 @@ export function sessionModelArgs(
 ): string[] {
   const model = path ? readSessionModel(path, allowedRoot) : undefined;
   return model ? ["--provider", model.provider, "--model", model.id] : [];
+}
+
+function sliceSafeUtf16(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return "";
+  let end = Math.min(text.length, maxUnits);
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1);
+    const next = text.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, end);
+}
+
+function shortenSummaryText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 1) return "…";
+  return `${sliceSafeUtf16(text, maxChars - 1)}…`;
+}
+
+function extractSummaryText(content: unknown, isUser: boolean): string {
+  if (typeof content === "string") {
+    return isUser ? stripBrowserContext(content) : content.trim();
+  }
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  let hasImage = false;
+  for (const item of content) {
+    const block = item as { type?: string; text?: unknown } | null;
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "text" && typeof block.text === "string" && block.text) {
+      parts.push(block.text);
+    } else if (isUser && block.type === "image") {
+      hasImage = true;
+    }
+  }
+  if (hasImage) parts.push("[image]");
+  const joined = parts.join("\n").trim();
+  return isUser ? stripBrowserContext(joined) : joined;
+}
+
+function clampSummaryOption(
+  raw: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(raw)));
+}
+
+function cutMessagesToFit(rendered: string[], indexes: number[], room: number): void {
+  const shortestFirst = [...indexes].sort((a, b) => rendered[a]!.length - rendered[b]!.length);
+  let remaining = Math.max(0, room);
+  shortestFirst.forEach((index, position) => {
+    const share = Math.max(1, Math.floor(remaining / (shortestFirst.length - position)));
+    rendered[index] = shortenSummaryText(rendered[index]!, share);
+    remaining = Math.max(0, remaining - rendered[index]!.length);
+  });
+}
+
+/**
+ * Read a referenced session JSONL strictly within `allowedRoot` and return a
+ * bounded active-branch transcript containing only user prompts and final
+ * assistant replies (skipping thinking, tool calls, tool results, and bash logs).
+ */
+export function readSessionSummary(
+  targetPath: string,
+  allowedRoot: string = defaultSessionDir(),
+  options?: { maxChars?: number; maxMessages?: number },
+): SessionReferenceSummary {
+  const safePath = assertSessionPathWithinRoot(targetPath, allowedRoot);
+  const maxChars = clampSummaryOption(
+    options?.maxChars,
+    DEFAULT_SESSION_SUMMARY_MAX_CHARS,
+    400,
+    MAX_SESSION_SUMMARY_CHARS,
+  );
+  const maxMessages = clampSummaryOption(
+    options?.maxMessages,
+    DEFAULT_SESSION_SUMMARY_MAX_MESSAGES,
+    2,
+    MAX_SESSION_SUMMARY_MESSAGES,
+  );
+
+  let sessionId: string | undefined;
+  let cwd: string | undefined;
+  let sessionName: string | undefined;
+  let firstMessage: string | undefined;
+  let updatedAt: number | undefined;
+  let leafId: string | undefined;
+
+  const entriesById = new Map<string, Record<string, unknown>>();
+  const orderedEntries: Record<string, unknown>[] = [];
+
+  try {
+    const st = statSync(safePath);
+    updatedAt = st.mtimeMs;
+  } catch {
+    // Ignore stat errors; rely on JSONL timestamps if available.
+  }
+
+  scanSessionLines(safePath, (line) => {
+    const entry = parseSessionLine(line);
+    if (!entry) return;
+    if (entry.type === "session") {
+      sessionId = typeof entry.id === "string" ? entry.id : sessionId;
+      cwd = typeof entry.cwd === "string" ? entry.cwd : cwd;
+      return;
+    }
+    if (entry.type === "session_info" && typeof entry.name === "string" && entry.name.trim()) {
+      sessionName = entry.name.trim();
+    }
+    if (typeof entry.timestamp === "string") {
+      const ts = Date.parse(entry.timestamp);
+      if (Number.isFinite(ts)) updatedAt = Math.max(updatedAt ?? 0, ts);
+    }
+    if (typeof entry.id === "string" && entry.id.length > 0) {
+      entriesById.set(entry.id, entry);
+      leafId = entry.id;
+    }
+    orderedEntries.push(entry);
+  });
+
+  // Walk parentId chain backwards from leafId so abandoned branches stay excluded.
+  const newestChain: Record<string, unknown>[] = [];
+  if (leafId && entriesById.has(leafId)) {
+    const seen = new Set<string>();
+    let cursor: Record<string, unknown> | undefined = entriesById.get(leafId);
+    while (cursor) {
+      const id = typeof cursor.id === "string" ? cursor.id : "";
+      if (id && seen.has(id)) break;
+      if (id) seen.add(id);
+      newestChain.push(cursor);
+      const parentId = typeof cursor.parentId === "string" ? cursor.parentId : "";
+      cursor = parentId ? entriesById.get(parentId) : undefined;
+    }
+  } else {
+    for (let i = orderedEntries.length - 1; i >= 0; i -= 1) {
+      newestChain.push(orderedEntries[i]!);
+    }
+  }
+
+  const quoted: Array<{ label: "User:" | "Assistant:"; text: string }> = [];
+  for (let i = newestChain.length - 1; i >= 0; i -= 1) {
+    const entry = newestChain[i]!;
+    if (entry.type !== "message") continue;
+    const msg = entry.message as
+      | { role?: string; content?: unknown; stopReason?: string }
+      | undefined;
+    if (!msg || typeof msg !== "object") continue;
+    if (msg.role === "user") {
+      const text = extractSummaryText(msg.content, true);
+      if (text) {
+        if (!firstMessage) firstMessage = text;
+        quoted.push({ label: "User:", text });
+      }
+    } else if (msg.role === "assistant") {
+      if (msg.stopReason === "toolUse") continue;
+      const text = extractSummaryText(msg.content, false);
+      if (text) quoted.push({ label: "Assistant:", text });
+    }
+  }
+
+  const title =
+    sessionName ||
+    (firstMessage ? shortenSummaryText(firstMessage.replace(/\s+/g, " ").trim(), 48) : "") ||
+    sessionId?.slice(0, 8) ||
+    "Untitled session";
+
+  if (quoted.length === 0) {
+    return {
+      path: safePath,
+      ...(sessionId ? { id: sessionId } : {}),
+      title,
+      ...(cwd ? { cwd } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      summary: "",
+      messageCount: 0,
+      omittedMessages: 0,
+      truncated: false,
+    };
+  }
+
+  const rendered = quoted.map((m) => shortenSummaryText(`${m.label} ${m.text}`, maxChars));
+  const omittedNote = (count: number) =>
+    `… ${count} ${count === 1 ? "message" : "messages"} omitted …`;
+
+  const formatResult = (head: number[], tail: number[]): SessionReferenceSummary => {
+    const omitted = quoted.length - head.length - tail.length;
+    const pieces = [
+      ...head.map((idx) => rendered[idx]!),
+      ...(omitted > 0 ? [omittedNote(omitted)] : []),
+      ...tail.map((idx) => rendered[idx]!),
+    ];
+    const summary = pieces.join("\n\n");
+    return {
+      path: safePath,
+      ...(sessionId ? { id: sessionId } : {}),
+      title,
+      ...(cwd ? { cwd } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      summary,
+      messageCount: quoted.length,
+      omittedMessages: omitted,
+      truncated: omitted > 0 || summary.length >= maxChars,
+    };
+  };
+
+  const fullChars =
+    rendered.reduce((sum, line) => sum + line.length, 0) + (rendered.length - 1) * 2;
+  if (quoted.length <= maxMessages && fullChars <= maxChars) {
+    return formatResult([], quoted.map((_, idx) => idx));
+  }
+
+  // Group into turns so a question is never kept without its reply when possible.
+  const turns: number[][] = [];
+  quoted.forEach((m, idx) => {
+    if (m.label === "User:" || turns.length === 0) turns.push([idx]);
+    else turns[turns.length - 1]!.push(idx);
+  });
+
+  const room = Math.max(1, maxChars - omittedNote(quoted.length).length);
+  const cost = (turn: number[]) =>
+    turn.reduce((sum, idx) => sum + rendered[idx]!.length + 2, 0);
+  let chars = 0;
+  let count = 0;
+  const fits = (turn: number[], limitChars: number, limitMessages: number) =>
+    chars + cost(turn) <= limitChars && count + turn.length <= limitMessages;
+  const take = (turn: number[]) => {
+    chars += cost(turn);
+    count += turn.length;
+  };
+
+  let first = 0;
+  while (first < turns.length - 1 && fits(turns[first]!, room / 4, maxMessages / 4)) {
+    take(turns[first++]!);
+  }
+  let last = turns.length;
+  while (last > first && fits(turns[last - 1]!, room, maxMessages)) {
+    take(turns[--last]!);
+  }
+  if (last === turns.length) {
+    first = 0;
+    chars = 0;
+    count = 0;
+    while (last > 0 && fits(turns[last - 1]!, room, maxMessages)) {
+      take(turns[--last]!);
+    }
+  }
+  if (last === turns.length) {
+    const newest = turns[turns.length - 1]!.slice(-maxMessages);
+    const omitted = quoted.length > newest.length;
+    cutMessagesToFit(
+      rendered,
+      newest,
+      (omitted ? room - 2 : maxChars) - Math.max(0, newest.length - 1) * 2,
+    );
+    return formatResult([], newest);
+  }
+  while (first < last && fits(turns[first]!, room, maxMessages)) {
+    take(turns[first++]!);
+  }
+  return formatResult(turns.slice(0, first).flat(), turns.slice(last).flat());
 }
 
 function userText(content: unknown): string {

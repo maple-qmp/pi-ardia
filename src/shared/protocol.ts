@@ -169,6 +169,18 @@ export interface SessionListResult {
   workspace?: string;
 }
 
+export interface SessionReferenceSummary {
+  path: string;
+  id?: string;
+  title: string;
+  cwd?: string;
+  updatedAt?: number;
+  summary: string;
+  messageCount: number;
+  omittedMessages: number;
+  truncated: boolean;
+}
+
 export interface StartupInfo {
   contextFiles: string[];
   skills: string[];
@@ -199,6 +211,13 @@ export type IdeRequest =
   | { type: "storeSession"; path: string; id?: string }
   | { type: "listSessions"; workspace?: string; limit?: number; id?: string }
   | { type: "getSessionInfo"; path: string; id?: string }
+  | {
+      type: "getSessionSummary";
+      path: string;
+      maxChars?: number;
+      maxMessages?: number;
+      id?: string;
+    }
   | { type: "renameSession"; path: string; name: string; id?: string }
   | { type: "deleteSession"; path: string; id?: string }
   | { type: "getWorkspace"; id?: string }

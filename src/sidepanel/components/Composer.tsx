@@ -5,6 +5,8 @@ import {
   Check,
   ChevronDown,
   Globe,
+  Hash,
+  Loader2,
   RotateCcw,
   Search,
   Square,
@@ -14,12 +16,21 @@ import { joinBrowserSelectionText } from "../../shared/browser-context.ts";
 import type {
   BrowserPageContext,
   LocaleId,
+  SessionInfo,
+  SessionReferenceSummary,
   SlashCommandDescriptor,
   SlashCommandSource,
 } from "../../shared/protocol.ts";
 import type { ConnectionPhase, ModelDescriptor } from "../lib/bridge-client.ts";
 import { resolveComposerKeyAction, showCompletionMenu } from "../lib/composer-keys.ts";
-import { t, translateThinkingLevel, type I18nKey } from "../lib/i18n.ts";
+import { formatRelativeTime, t, translateThinkingLevel, type I18nKey } from "../lib/i18n.ts";
+import {
+  MAX_SESSION_REFERENCES,
+  extractHashQuery,
+  filterReferenceSessions,
+  removeHashToken,
+  resolveSessionDisplayTitle,
+} from "../lib/session-references.ts";
 import {
   applySlashCompletion,
   extractSlashQuery,
@@ -45,6 +56,14 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
+interface SelectedSessionRef {
+  path: string;
+  id?: string;
+  title: string;
+  status: "loading" | "ready" | "error";
+  summary?: SessionReferenceSummary;
+}
+
 export interface ComposerProps {
   locale: LocaleId;
   phase: ConnectionPhase;
@@ -58,13 +77,18 @@ export interface ComposerProps {
   availableThinkingLevels: string[];
   availableCommands?: SlashCommandDescriptor[];
   commandsLoaded?: boolean;
+  sessions?: SessionInfo[];
+  currentSessionPath?: string | null;
+  currentSessionId?: string | null;
+  sessionKey?: string;
   initialDraft?: string;
   onToggleSharePage: (enabled: boolean) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, sessionRefs?: SessionReferenceSummary[]) => void;
   onAbort: () => void;
   onSelectModel: (model: ModelDescriptor) => void;
   onSelectThinkingLevel: (level: string) => void;
   onExecuteQuickCommand?: (command: FrontendQuickCommandId) => Promise<void> | void;
+  onFetchSessionSummary?: (sessionPath: string) => Promise<SessionReferenceSummary | null>;
   draftRequest?: { id: number; text: string } | null;
   inlineNotice?: string | null;
   onDismissNotice?: () => void;
@@ -90,6 +114,10 @@ export function Composer({
   availableThinkingLevels,
   availableCommands = [],
   commandsLoaded = true,
+  sessions = [],
+  currentSessionPath = null,
+  currentSessionId = null,
+  sessionKey,
   initialDraft = "",
   onToggleSharePage,
   onSend,
@@ -97,6 +125,7 @@ export function Composer({
   onSelectModel,
   onSelectThinkingLevel,
   onExecuteQuickCommand,
+  onFetchSessionSummary,
   draftRequest,
   inlineNotice,
   onDismissNotice,
@@ -105,12 +134,30 @@ export function Composer({
   const [caretPos, setCaretPos] = useState(initialDraft.length);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+  const [hashIndex, setHashIndex] = useState(0);
+  const [hashDismissedFor, setHashDismissedFor] = useState<string | null>(null);
+  const [selectedSessionRefs, setSelectedSessionRefs] = useState<SelectedSessionRef[]>([]);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const [faviconFailed, setFaviconFailed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const slashMenuRef = useRef<HTMLDivElement | null>(null);
+  const hashMenuRef = useRef<HTMLDivElement | null>(null);
+  const pendingSummariesRef = useRef<Map<string, Promise<SessionReferenceSummary | null>>>(
+    new Map(),
+  );
   const lastCompositionEndRef = useRef(0);
+  const submittingRef = useRef(false);
+  const prevSessionKeyRef = useRef(sessionKey);
+
+  useEffect(() => {
+    if (prevSessionKeyRef.current !== sessionKey) {
+      prevSessionKeyRef.current = sessionKey;
+      setSelectedSessionRefs([]);
+      pendingSummariesRef.current.clear();
+      setHashDismissedFor(null);
+    }
+  }, [sessionKey]);
 
   useEffect(() => {
     setFaviconFailed(false);
@@ -172,6 +219,38 @@ export function Composer({
     active?.scrollIntoView({ block: "nearest" });
   }, [slashIndex, slashMenuOpen]);
 
+  const hashMatch = useMemo(() => {
+    if (!composerUnlocked || slashMenuOpen) return null;
+    return extractHashQuery(draft.slice(0, Math.min(draft.length, caretPos)));
+  }, [caretPos, composerUnlocked, draft, slashMenuOpen]);
+
+  const filteredRefSessions = useMemo(() => {
+    if (!hashMatch) return [];
+    return filterReferenceSessions(sessions, hashMatch.query, {
+      currentSessionPath,
+      currentSessionId,
+      excludePaths: selectedSessionRefs.map((ref) => ref.path),
+    });
+  }, [currentSessionId, currentSessionPath, hashMatch, selectedSessionRefs, sessions]);
+
+  const hashMenuOpen = Boolean(
+    hashMatch &&
+      hashDismissedFor !== draft &&
+      showCompletionMenu(hashMatch.query, filteredRefSessions.length, false),
+  );
+
+  useEffect(() => {
+    setHashIndex(0);
+  }, [hashMatch?.query]);
+
+  useEffect(() => {
+    if (!hashMenuOpen) return;
+    const active = hashMenuRef.current?.querySelector<HTMLElement>(
+      `[data-hash-index="${hashIndex}"]`,
+    );
+    active?.scrollIntoView({ block: "nearest" });
+  }, [hashIndex, hashMenuOpen]);
+
   const selectionText = useMemo(() => {
     if (!pageContext?.ranges?.length) return "";
     return joinBrowserSelectionText(pageContext.ranges).replace(/\s+/g, " ").trim();
@@ -188,7 +267,10 @@ export function Composer({
     );
   }, [availableModels, modelQuery]);
 
-  const canSend = composerUnlocked && !isStreaming && draft.trim().length > 0;
+  const canSend =
+    composerUnlocked &&
+    !isStreaming &&
+    (draft.trim().length > 0 || selectedSessionRefs.length > 0);
   const inputDisabled = !composerUnlocked;
 
   const placeholder =
@@ -200,23 +282,126 @@ export function Composer({
           ? t(locale, "placeholderConnecting")
           : t(locale, "placeholder");
 
-  const submitText = (rawText: string) => {
-    const text = rawText.trim();
-    if (!composerUnlocked || isStreaming || !text) return;
+  const submitText = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    const refsSnapshot = selectedSessionRefs;
+    if (!composerUnlocked || isStreaming || submittingRef.current) return;
+    if (!trimmed && refsSnapshot.length === 0) return;
+
+    const submitSessionKey = prevSessionKeyRef.current;
+
     setDraft("");
     setCaretPos(0);
     setSlashDismissedFor(null);
-    const quick = matchFrontendQuickCommand(text, availableCommands);
-    if (quick && onExecuteQuickCommand) {
-      void onExecuteQuickCommand(quick);
+    setHashDismissedFor(null);
+
+    if (trimmed && refsSnapshot.length === 0) {
+      const quick = matchFrontendQuickCommand(trimmed, availableCommands);
+      if (quick && onExecuteQuickCommand) {
+        void onExecuteQuickCommand(quick);
+        return;
+      }
+    }
+
+    setSelectedSessionRefs([]);
+    const hasPendingSummary = refsSnapshot.some(
+      (ref) => !ref.summary && pendingSummariesRef.current.has(ref.path),
+    );
+    if (hasPendingSummary) {
+      submittingRef.current = true;
+    }
+
+    const resolvedSummaries: SessionReferenceSummary[] = [];
+    try {
+      for (const ref of refsSnapshot) {
+        if (ref.summary) {
+          resolvedSummaries.push(ref.summary);
+          pendingSummariesRef.current.delete(ref.path);
+          continue;
+        }
+        const inflight = pendingSummariesRef.current.get(ref.path);
+        if (inflight) {
+          const fetched = await inflight.catch(() => null);
+          pendingSummariesRef.current.delete(ref.path);
+          if (fetched) resolvedSummaries.push(fetched);
+        }
+      }
+    } finally {
+      submittingRef.current = false;
+    }
+
+    if (prevSessionKeyRef.current !== submitSessionKey) {
       return;
     }
-    onSend(text);
+
+    const visibleText =
+      trimmed || refsSnapshot.map((ref) => `#${ref.title}`).join(" ");
+    onSend(visibleText, resolvedSummaries.length > 0 ? resolvedSummaries : undefined);
   };
 
   const handleSubmit = () => {
     if (!canSend) return;
-    submitText(draft);
+    void submitText(draft);
+  };
+
+  const applySelectedHash = (index: number) => {
+    const session = filteredRefSessions[index];
+    if (!session || !hashMatch) return;
+    if (selectedSessionRefs.length >= MAX_SESSION_REFERENCES) return;
+    if (selectedSessionRefs.some((ref) => ref.path === session.path)) return;
+
+    const nextDraft = removeHashToken(draft, hashMatch);
+    const nextCaret = Math.min(hashMatch.start, nextDraft.length);
+    setDraft(nextDraft);
+    setCaretPos(nextCaret);
+    setHashDismissedFor(null);
+
+    const title = resolveSessionDisplayTitle(session, t(locale, "untitledSession"));
+    const nextRef: SelectedSessionRef = {
+      path: session.path,
+      ...(session.id ? { id: session.id } : {}),
+      title,
+      status: onFetchSessionSummary ? "loading" : "error",
+    };
+    setSelectedSessionRefs((prev) => [...prev, nextRef]);
+
+    if (onFetchSessionSummary) {
+      const promise = onFetchSessionSummary(session.path);
+      pendingSummariesRef.current.set(session.path, promise);
+      void promise
+        .then((summary) => {
+          pendingSummariesRef.current.delete(session.path);
+          setSelectedSessionRefs((prev) =>
+            prev.map((item) =>
+              item.path === session.path
+                ? summary
+                  ? { ...item, status: "ready", title: summary.title || item.title, summary }
+                  : { ...item, status: "error" }
+                : item,
+            ),
+          );
+        })
+        .catch(() => {
+          pendingSummariesRef.current.delete(session.path);
+          setSelectedSessionRefs((prev) =>
+            prev.map((item) =>
+              item.path === session.path ? { ...item, status: "error" } : item,
+            ),
+          );
+        });
+    }
+
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
+
+  const removeSelectedRef = (sessionPath: string) => {
+    pendingSummariesRef.current.delete(sessionPath);
+    setSelectedSessionRefs((prev) => prev.filter((item) => item.path !== sessionPath));
   };
 
   const applySelectedSlash = (index: number) => {
@@ -251,7 +436,11 @@ export function Composer({
           index: Math.min(slashIndex, Math.max(0, filteredSlashCommands.length - 1)),
           items: filteredSlashCommands,
         },
-        hash: { open: false, index: 0, items: [] },
+        hash: {
+          open: hashMenuOpen,
+          index: Math.min(hashIndex, Math.max(0, filteredRefSessions.length - 1)),
+          items: filteredRefSessions,
+        },
         value: draft,
       },
     );
@@ -273,9 +462,18 @@ export function Composer({
         return;
       case "sendSlash": {
         const command = filteredSlashCommands[action.index];
-        submitText(command ? `/${command.name}` : draft);
+        void submitText(command ? `/${command.name}` : draft);
         return;
       }
+      case "selectHash":
+        setHashIndex(action.index);
+        return;
+      case "closeHash":
+        setHashDismissedFor(draft);
+        return;
+      case "applyHash":
+        applySelectedHash(action.index);
+        return;
       case "send":
         handleSubmit();
         return;
@@ -365,62 +563,158 @@ export function Composer({
             )}
           </div>
         )}
+        {hashMenuOpen && (
+          <div
+            ref={hashMenuRef}
+            data-slot="session-reference-menu"
+            role="listbox"
+            aria-label={t(locale, "sessionRefMenuLabel")}
+            className="absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-56 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-md"
+          >
+            {filteredRefSessions.length === 0 ? (
+              <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                {t(locale, "sessionRefEmpty")}
+              </div>
+            ) : (
+              filteredRefSessions.map((session, idx) => {
+                const selected = idx === hashIndex;
+                const title = resolveSessionDisplayTitle(
+                  session,
+                  t(locale, "untitledSession"),
+                );
+                const relTime = formatRelativeTime(
+                  locale,
+                  session.lastActivity ?? session.lastEventAt ?? session.mtime,
+                );
+                return (
+                  <button
+                    key={session.path}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    data-hash-index={idx}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                    }}
+                    onClick={() => applySelectedHash(idx)}
+                    onMouseEnter={() => setHashIndex(idx)}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent cursor-pointer",
+                      selected && "bg-accent text-accent-foreground",
+                    )}
+                  >
+                    <Hash className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                      {title}
+                    </span>
+                    {relTime && (
+                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                        {relTime}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
         <InputGroup className="overflow-hidden rounded-2xl border-border bg-card shadow-sm">
-        {pageContext && sharePage && (
+        {((pageContext && sharePage) || selectedSessionRefs.length > 0) && (
           <InputGroupAddon
             align="block-start"
             className="cursor-default flex-col items-stretch gap-1.5 border-b border-border/80 bg-muted/40 px-2.5 py-1.5"
           >
-            <div className="flex items-center gap-2">
-              {isSafeFaviconUrl(pageContext.faviconUrl) && !faviconFailed ? (
-                <img
-                  src={pageContext.faviconUrl}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="h-3.5 w-3.5 shrink-0 rounded-xs object-contain"
-                  onError={() => setFaviconFailed(true)}
-                />
-              ) : (
-                <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              )}
-              <span
-                className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground/90"
-                title={pageContext.url}
-              >
-                {pageContext.title || pageContext.url}
-              </span>
-              {pageContext.restricted && (
-                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                  {t(locale, "restrictedPage")}
-                </span>
-              )}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={() => onToggleSharePage(false)}
-                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
-                    aria-label={t(locale, "sharePageClose")}
+            {pageContext && sharePage && (
+              <>
+                <div className="flex items-center gap-2">
+                  {isSafeFaviconUrl(pageContext.faviconUrl) && !faviconFailed ? (
+                    <img
+                      src={pageContext.faviconUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="h-3.5 w-3.5 shrink-0 rounded-xs object-contain"
+                      onError={() => setFaviconFailed(true)}
+                    />
+                  ) : (
+                    <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span
+                    className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground/90"
+                    title={pageContext.url}
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {t(locale, "sharePageClose")}
-                </TooltipContent>
-              </Tooltip>
-            </div>
-
-            {selectionText && (
-              <div className="flex items-center gap-2 border-l-2 border-dashed border-muted-foreground/45 pl-2">
-                <p className="min-w-0 flex-1 truncate text-[11px] font-normal italic text-muted-foreground">
-                  {selectionText}
-                </p>
-                {pageContext.selectionTruncated && (
-                  <span className="shrink-0 text-[10px] font-normal text-muted-foreground/80">
-                    {t(locale, "selectionTruncated")}
+                    {pageContext.title || pageContext.url}
                   </span>
+                  {pageContext.restricted && (
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                      {t(locale, "restrictedPage")}
+                    </span>
+                  )}
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={() => onToggleSharePage(false)}
+                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                        aria-label={t(locale, "sharePageClose")}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">
+                      {t(locale, "sharePageClose")}
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
+
+                {selectionText && (
+                  <div className="flex items-center gap-2 border-l-2 border-dashed border-muted-foreground/45 pl-2">
+                    <p className="min-w-0 flex-1 truncate text-[11px] font-normal italic text-muted-foreground">
+                      {selectionText}
+                    </p>
+                    {pageContext.selectionTruncated && (
+                      <span className="shrink-0 text-[10px] font-normal text-muted-foreground/80">
+                        {t(locale, "selectionTruncated")}
+                      </span>
+                    )}
+                  </div>
                 )}
+              </>
+            )}
+
+            {selectedSessionRefs.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {selectedSessionRefs.map((ref) => (
+                  <span
+                    key={ref.path}
+                    data-slot="session-reference-chip"
+                    className={cn(
+                      "inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] text-foreground/90",
+                      ref.status === "error" && "border-destructive/40 text-destructive",
+                    )}
+                    title={
+                      ref.status === "loading"
+                        ? t(locale, "sessionRefLoading")
+                        : ref.status === "error"
+                          ? t(locale, "sessionRefFailed")
+                          : ref.title
+                    }
+                  >
+                    {ref.status === "loading" ? (
+                      <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-muted-foreground" />
+                    ) : (
+                      <Hash className="h-2.5 w-2.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="max-w-[150px] truncate">{ref.title}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeSelectedRef(ref.path)}
+                      aria-label={t(locale, "sessionRefRemove", { title: ref.title })}
+                      className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </span>
+                ))}
               </div>
             )}
           </InputGroupAddon>
@@ -437,6 +731,9 @@ export function Composer({
             setCaretPos(e.target.selectionStart ?? nextVal.length);
             if (slashDismissedFor !== null && nextVal !== slashDismissedFor) {
               setSlashDismissedFor(null);
+            }
+            if (hashDismissedFor !== null && nextVal !== hashDismissedFor) {
+              setHashDismissedFor(null);
             }
           }}
           onSelect={(e) => {

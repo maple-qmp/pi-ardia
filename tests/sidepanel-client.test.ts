@@ -1448,5 +1448,30 @@ test("BridgeClient loads get_commands, handles compactSession, and sends restart
   ws.emitFrame({ channel: "ide", payload: { id: restartReq.payload.id, ok: true } });
   assert.equal(await restartPromise, true);
 
+  // getSessionSummary
+  const summaryPromise = client.getSessionSummary("/sessions/auth.jsonl", { maxChars: 2000 });
+  const sumReq = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "getSessionSummary").at(-1)!;
+  assert.equal(sumReq.payload.path, "/sessions/auth.jsonl");
+  assert.equal(sumReq.payload.maxChars, 2000);
+  ws.emitFrame({
+    channel: "ide",
+    payload: {
+      id: sumReq.payload.id,
+      ok: true,
+      data: {
+        path: "/sessions/auth.jsonl",
+        id: "auth-1",
+        title: "Auth",
+        summary: "User: hi\n\nAssistant: hello",
+        messageCount: 2,
+        omittedMessages: 0,
+        truncated: false,
+      },
+    },
+  });
+  const sumResult = await summaryPromise;
+  assert.equal(sumResult?.id, "auth-1");
+  assert.equal(sumResult?.summary, "User: hi\n\nAssistant: hello");
+
   client.dispose();
 });

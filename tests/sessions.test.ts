@@ -21,6 +21,7 @@ import {
   encodeProjectFolder,
   getSessionInfo,
   listSessions,
+  readSessionSummary,
   renameSessionFile,
   sessionInfoCacheKeys,
   sessionInfoCacheSize,
@@ -197,4 +198,139 @@ test("listSessions pre-sorts by mtime, parses at most limit (default 30) files, 
 
   // Internal ID lookup must scan past the 30-session display limit.
   assert.equal(sessionPathForId("s-0", root), realPaths[0]);
+});
+
+test("readSessionSummary builds bounded active-branch transcript, skips tool noise, strips context tags, and guards path boundaries", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "pi-ardia-summary-"));
+  const root = join(base, "sessions");
+  const outside = join(base, "outside.jsonl");
+  mkdirSync(root, { recursive: true });
+  t.after(() => {
+    clearSessionInfoCache();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  writeSessionJsonl(outside, "ext", "/work", "secret");
+  assert.throws(() => readSessionSummary(outside, root));
+
+  const file = join(root, "branch.jsonl");
+  const lines = [
+    JSON.stringify({ type: "session", id: "sum-1", cwd: "/repo/app", timestamp: "2026-12-25T00:00:00.000Z" }),
+    JSON.stringify({ type: "session_info", id: "si1", name: "Auth Refactor", timestamp: "2026-12-25T00:00:01.000Z" }),
+    JSON.stringify({
+      type: "message",
+      id: "u1",
+      parentId: "si1",
+      timestamp: "2026-12-25T00:00:02.000Z",
+      message: {
+        role: "user",
+        content: "Fix login\n\n<pi-ardia-browser-context>\nurl: https://example.com\n</pi-ardia-browser-context>",
+      },
+    }),
+    // Abandoned branch off u1 — must NOT appear in active leaf summary.
+    JSON.stringify({
+      type: "message",
+      id: "a-dead",
+      parentId: "u1",
+      timestamp: "2026-12-25T00:00:03.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "ABANDONED_BRANCH" }] },
+    }),
+    // Intermediate tool-use assistant message + thinking + toolResult — must be skipped.
+    JSON.stringify({
+      type: "message",
+      id: "a-tool",
+      parentId: "u1",
+      timestamp: "2026-12-25T00:00:04.000Z",
+      message: {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [
+          { type: "thinking", thinking: "PRIVATE_THOUGHT" },
+          { type: "text", text: "Let me inspect" },
+          { type: "toolCall", id: "tc1", name: "read", arguments: { path: "auth.ts" } },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "tr1",
+      parentId: "a-tool",
+      timestamp: "2026-12-25T00:00:05.000Z",
+      message: { role: "toolResult", toolCallId: "tc1", content: [{ type: "text", text: "SECRET_TOOL_OUTPUT" }] },
+    }),
+    // Final reply on active branch.
+    JSON.stringify({
+      type: "message",
+      id: "a-final",
+      parentId: "tr1",
+      timestamp: "2026-12-25T00:00:06.000Z",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "MORE_PRIVATE_THOUGHT" },
+          { type: "text", text: "Updated token validation." },
+        ],
+      },
+    }),
+  ];
+  writeFileSync(file, lines.join("\n") + "\n", "utf8");
+
+  const summary = readSessionSummary(file, root);
+  assert.equal(summary.id, "sum-1");
+  assert.equal(summary.title, "Auth Refactor");
+  assert.equal(summary.cwd, "/repo/app");
+  assert.equal(summary.messageCount, 2);
+  assert.equal(summary.omittedMessages, 0);
+  assert.equal(summary.truncated, false);
+  assert.equal(summary.summary.includes("User: Fix login"), true);
+  assert.equal(summary.summary.includes("Assistant: Updated token validation."), true);
+  for (const forbidden of [
+    "ABANDONED_BRANCH",
+    "PRIVATE_THOUGHT",
+    "MORE_PRIVATE_THOUGHT",
+    "SECRET_TOOL_OUTPUT",
+    "pi-ardia-browser-context",
+    "Let me inspect",
+  ]) {
+    assert.equal(summary.summary.includes(forbidden), false, `unexpected ${forbidden} in summary`);
+  }
+
+  // Long session triggers head+tail turn-preserving truncation.
+  const longFile = join(root, "long.jsonl");
+  const longLines = [
+    JSON.stringify({ type: "session", id: "sum-long", cwd: "/repo", timestamp: "2026-12-25T00:00:00.000Z" }),
+  ];
+  let prev = "";
+  for (let i = 0; i < 30; i += 1) {
+    const uid = `u${i}`;
+    const aid = `a${i}`;
+    longLines.push(
+      JSON.stringify({
+        type: "message",
+        id: uid,
+        ...(prev ? { parentId: prev } : {}),
+        timestamp: `2026-12-25T00:${String(i).padStart(2, "0")}:00.000Z`,
+        message: { role: "user", content: `Question ${i}: ${"x".repeat(40)}` },
+      }),
+    );
+    longLines.push(
+      JSON.stringify({
+        type: "message",
+        id: aid,
+        parentId: uid,
+        timestamp: `2026-12-25T00:${String(i).padStart(2, "0")}:30.000Z`,
+        message: { role: "assistant", content: [{ type: "text", text: `Answer ${i}: ${"y".repeat(40)}` }] },
+      }),
+    );
+    prev = aid;
+  }
+  writeFileSync(longFile, longLines.join("\n") + "\n", "utf8");
+
+  const bounded = readSessionSummary(longFile, root, { maxChars: 700, maxMessages: 12 });
+  assert.equal(bounded.messageCount, 60);
+  assert.equal(bounded.truncated, true);
+  assert.ok(bounded.omittedMessages > 0);
+  assert.ok(bounded.summary.length <= 700, `expected bounded summary <= 700 chars, got ${bounded.summary.length}`);
+  assert.match(bounded.summary, /omitted/);
+  assert.ok(bounded.summary.includes("Answer 29:"), "recent end must be preserved");
 });

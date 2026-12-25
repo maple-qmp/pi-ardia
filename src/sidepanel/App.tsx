@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { BrowserContextEngine } from "../shared/context-engine.ts";
-import type { LocaleId, ThemePreference } from "../shared/protocol.ts";
+import type {
+  LocaleId,
+  SessionReferenceSummary,
+  ThemePreference,
+} from "../shared/protocol.ts";
 import { Composer } from "./components/Composer.tsx";
 import { ConnectionStatus } from "./components/ConnectionStatus.tsx";
 import { Header } from "./components/Header.tsx";
@@ -102,11 +106,14 @@ export function App() {
   }, [client, locale]);
 
   const handleSend = useCallback(
-    (text: string) => {
+    (text: string, sessionRefs?: SessionReferenceSummary[]) => {
       setInlineNotice(null);
       const built = contextEngineRef.current!.buildPrompt(text, pageContext, {
         includePage: sharePage,
         browserName: "Ardia",
+        ...(sessionRefs && sessionRefs.length > 0
+          ? { sessionReferences: sessionRefs }
+          : {}),
       });
       void client.sendPrompt(built.message, text, { onCommit: built.commit });
     },
@@ -197,7 +204,13 @@ export function App() {
     [client, locale],
   );
 
+  const handleFetchSessionSummary = useCallback(
+    (sessionPath: string) => client.getSessionSummary(sessionPath),
+    [client],
+  );
+
   const isCurrentEmpty = snapshot.chat.messages.length === 0;
+  const sessionKey = snapshot.sessionPath ?? snapshot.sessionId ?? "default";
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -257,7 +270,7 @@ export function App() {
         )}
 
         <MessageList
-          sessionKey={snapshot.sessionPath ?? snapshot.sessionId ?? "default"}
+          sessionKey={sessionKey}
           messages={snapshot.chat.messages}
           locale={locale}
           // pi CLI TUI's hideThinkingBlock setting should not permanently hide
@@ -284,12 +297,17 @@ export function App() {
           availableThinkingLevels={snapshot.availableThinkingLevels}
           availableCommands={snapshot.availableCommands}
           commandsLoaded={snapshot.commandsLoaded}
+          sessions={snapshot.sessions}
+          currentSessionPath={snapshot.sessionPath}
+          currentSessionId={snapshot.sessionId}
+          sessionKey={sessionKey}
           onToggleSharePage={setSharePage}
           onSend={handleSend}
           onAbort={() => void client.abort()}
           onSelectModel={(model) => void client.setModel(model)}
           onSelectThinkingLevel={(level) => void client.setThinkingLevel(level)}
           onExecuteQuickCommand={handleExecuteQuickCommand}
+          onFetchSessionSummary={handleFetchSessionSummary}
           draftRequest={draftRequest}
           inlineNotice={inlineNotice}
           onDismissNotice={() => setInlineNotice(null)}
