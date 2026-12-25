@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -18,8 +18,15 @@ import {
   formatMessageTimestamp,
   shouldShowAssistantFooter,
 } from "../lib/message-actions.ts";
+import {
+  buildScrollAnchorNodes,
+  isNearBottom,
+  shouldDetachAutoScroll,
+  type ScrollAnchorNode,
+} from "../lib/scroll-anchors.ts";
 import { cn } from "../lib/utils.ts";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
+import { ScrollAnchorRail } from "./ScrollAnchorRail.tsx";
 import { ThinkingBlock } from "./ThinkingBlock.tsx";
 import { ToolCallCard } from "./ToolCallCard.tsx";
 import { Bubble, BubbleContent } from "./ui/bubble.tsx";
@@ -61,10 +68,65 @@ export function MessageList({
   onRetryMessage,
 }: MessageListProps) {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevScrollTopRef = useRef(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [submittingEdit, setSubmittingEdit] = useState(false);
+  const [userDetached, setUserDetached] = useState(false);
+
+  const anchors = useMemo(() => buildScrollAnchorNodes(messages), [messages]);
+  const anchorIdSet = useMemo(
+    () => new Set(anchors.map((a) => a.messageId)),
+    [anchors],
+  );
+  const showRailSlotPadding = anchors.length >= 2;
+
+  useEffect(() => {
+    setUserDetached(false);
+    prevScrollTopRef.current = 0;
+  }, [sessionKey]);
+
+  const handleViewportScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    const metrics = {
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+    const prev = prevScrollTopRef.current;
+    prevScrollTopRef.current = el.scrollTop;
+    if (shouldDetachAutoScroll(prev, metrics)) {
+      setUserDetached(true);
+    } else if (isNearBottom(metrics)) {
+      setUserDetached(false);
+    }
+  };
+
+  const handleUserScrollGesture = (event: React.SyntheticEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    const metrics = {
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+    if (!isNearBottom(metrics)) {
+      setUserDetached(true);
+    }
+  };
+
+  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (event.deltaY < 0) {
+      setUserDetached(true);
+      return;
+    }
+    handleUserScrollGesture(event);
+  };
+
+  const handleJumpToAnchor = (anchor: ScrollAnchorNode) => {
+    const isLast = anchor.index === anchors.length - 1;
+    setUserDetached(!isLast);
+  };
 
   useEffect(() => {
     return () => {
@@ -135,15 +197,30 @@ export function MessageList({
       ) : (
         <MessageScrollerProvider
           key={sessionKey}
-          autoScroll
+          autoScroll={!userDetached}
           defaultScrollPosition="end"
         >
           <MessageScroller className="min-h-0 flex-1">
-            <MessageScrollerViewport>
-              <MessageScrollerContent
-                aria-busy={isStreaming}
-                className="gap-4 px-3 py-4"
+            <div className="relative flex min-h-0 flex-1 flex-row">
+              <ScrollAnchorRail
+                anchors={anchors}
+                locale={locale}
+                onJumpToAnchor={handleJumpToAnchor}
+              />
+              <MessageScrollerViewport
+                className="min-w-0 flex-1"
+                onScroll={handleViewportScroll}
+                onWheel={handleWheel}
+                onTouchMove={handleUserScrollGesture}
+                onPointerDown={handleUserScrollGesture}
               >
+                <MessageScrollerContent
+                  aria-busy={isStreaming}
+                  className={cn(
+                    "gap-4 py-4",
+                    showRailSlotPadding ? "pl-1.5 pr-3" : "px-3",
+                  )}
+                >
                 {messages.map((msg, index) => {
                   if (msg.role === "user") {
                     const cleanText = stripBrowserContext(msg.text);
@@ -321,7 +398,11 @@ export function MessageList({
                     });
 
                   return (
-                    <MessageScrollerItem key={msg.id} messageId={msg.id}>
+                    <MessageScrollerItem
+                      key={msg.id}
+                      messageId={msg.id}
+                      scrollAnchor={anchorIdSet.has(msg.id)}
+                    >
                       <Message align="start">
                         <MessageContent className="gap-2.5">
                           {hasTrace && (
@@ -433,9 +514,11 @@ export function MessageList({
                 })}
               </MessageScrollerContent>
             </MessageScrollerViewport>
+            </div>
             <MessageScrollerButton
               label={t(locale, "scrollToBottom")}
               aria-label={t(locale, "scrollToBottom")}
+              onClick={() => setUserDetached(false)}
             />
           </MessageScroller>
         </MessageScrollerProvider>
