@@ -233,7 +233,9 @@ export function App() {
           sessionKey={snapshot.sessionPath ?? snapshot.sessionId ?? "default"}
           messages={snapshot.chat.messages}
           locale={locale}
-          hideThinkingBlock={snapshot.hideThinkingBlock}
+          // pi CLI TUI's hideThinkingBlock setting should not permanently hide
+          // the side panel's collapsible reasoning trace when no toggle exists.
+          hideThinkingBlock={false}
           workspace={snapshot.workspace}
           systemNotice={snapshot.chat.systemNotice}
           composerUnlocked={snapshot.composerUnlocked}

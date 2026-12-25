@@ -124,6 +124,18 @@ function extractTextFromContent(content: unknown): string {
   return parts.join("\n");
 }
 
+function extractThinkingFromContent(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const item of content) {
+    const block = asRecord(item);
+    if (block?.type === "thinking" && typeof block.thinking === "string") {
+      if (block.thinking.trim()) parts.push(block.thinking);
+    }
+  }
+  return parts.join("\n\n").trim();
+}
+
 function joinIndexedMap(map: Map<number, string>): string {
   return [...map.keys()]
     .sort((a, b) => a - b)
@@ -493,6 +505,7 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
           const piece = typeof delta.delta === "string" ? delta.delta : "";
           if (!piece) return state;
           buffer.textByIndex.set(index, (buffer.textByIndex.get(index) ?? "") + piece);
+          if (buffer.thinkingByIndex.size > 0) thinkingDone = true;
           changed = true;
           break;
         }
@@ -508,6 +521,13 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
           break;
         }
         case "thinking_end": {
+          if (
+            typeof delta.content === "string" &&
+            delta.content &&
+            !buffer.thinkingByIndex.get(index)
+          ) {
+            buffer.thinkingByIndex.set(index, delta.content);
+          }
           buffer.thinkingEndedIndices.add(index);
           thinkingDone = true;
           changed = true;
@@ -540,6 +560,7 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
           };
           buffer.toolCallsByIndex.set(index, item);
           if (item.id) buffer.toolCallIndexById.set(item.id, index);
+          if (buffer.thinkingByIndex.size > 0) thinkingDone = true;
           changed = true;
           break;
         }
@@ -661,13 +682,15 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
       const finalText = joinIndexedMap(buffer.textByIndex);
       const finalThinking = joinIndexedMap(buffer.thinkingByIndex);
       const finalTools = toolCallsFromBuffer(buffer);
+      const fallbackText = extractTextFromContent(rawMsg?.content).trim();
+      const fallbackThinking = extractThinkingFromContent(rawMsg?.content);
       const explicitTs = rawMsg ? readExplicitTimestamp(rawMsg) : null;
       const nextMessages = state.messages.map((msg) =>
         msg.id === buffer.messageId
           ? {
               ...msg,
-              text: finalText || msg.text,
-              thinking: finalThinking || msg.thinking,
+              text: finalText || msg.text || fallbackText,
+              thinking: finalThinking || msg.thinking || fallbackThinking,
               toolCalls: finalTools.length > 0 ? finalTools : msg.toolCalls,
               timestamp: explicitTs ?? msg.timestamp,
               streaming: false,

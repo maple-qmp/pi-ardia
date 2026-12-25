@@ -98,6 +98,47 @@ export function canRetryAssistantMessage(opts: {
   return findPrecedingUserMessage(opts.messages, opts.message.id) !== null;
 }
 
+export function isLastAssistantInTurn(
+  messages: readonly ChatMessage[],
+  index: number,
+): boolean {
+  if (messages[index]?.role !== "assistant") return false;
+  for (let i = index + 1; i < messages.length; i += 1) {
+    const role = messages[i]?.role;
+    if (role === "user") return true;
+    if (role === "assistant") return false;
+  }
+  return true;
+}
+
+export function isInTrailingTurn(
+  messages: readonly ChatMessage[],
+  index: number,
+): boolean {
+  for (let i = index + 1; i < messages.length; i += 1) {
+    if (messages[i]?.role === "user") return false;
+  }
+  return true;
+}
+
+export function shouldShowAssistantFooter(opts: {
+  messages: readonly ChatMessage[];
+  index: number;
+  isStreaming: boolean;
+}): boolean {
+  const msg = opts.messages[opts.index];
+  if (!msg || msg.role !== "assistant") return false;
+  if (msg.streaming) return false;
+  if (!isLastAssistantInTurn(opts.messages, opts.index)) return false;
+  if (opts.isStreaming && isInTrailingTurn(opts.messages, opts.index)) return false;
+  if (msg.aborted || Boolean(msg.errorMessage)) return true;
+  if (msg.toolCalls.some((tc) => tc.status === "pending" || tc.status === "running")) {
+    return false;
+  }
+  if (msg.toolCalls.length > 0 && msg.text.trim().length === 0) return false;
+  return true;
+}
+
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }

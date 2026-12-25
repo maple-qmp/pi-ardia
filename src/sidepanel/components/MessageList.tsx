@@ -16,6 +16,7 @@ import {
   canEditUserMessage,
   canRetryAssistantMessage,
   formatMessageTimestamp,
+  shouldShowAssistantFooter,
 } from "../lib/message-actions.ts";
 import { cn } from "../lib/utils.ts";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
@@ -38,7 +39,7 @@ export interface MessageListProps {
   sessionKey?: string;
   messages: ChatMessage[];
   locale: LocaleId;
-  hideThinkingBlock: boolean;
+  hideThinkingBlock?: boolean;
   workspace?: string | null;
   systemNotice?: string | null;
   composerUnlocked?: boolean;
@@ -51,7 +52,7 @@ export function MessageList({
   sessionKey = "default",
   messages,
   locale,
-  hideThinkingBlock,
+  hideThinkingBlock = false,
   workspace,
   systemNotice,
   composerUnlocked = false,
@@ -143,7 +144,7 @@ export function MessageList({
                 aria-busy={isStreaming}
                 className="gap-4 px-3 py-4"
               >
-                {messages.map((msg) => {
+                {messages.map((msg, index) => {
                   if (msg.role === "user") {
                     const cleanText = stripBrowserContext(msg.text);
                     const ts = formatMessageTimestamp(msg.timestamp);
@@ -305,7 +306,12 @@ export function MessageList({
                     !hideThinkingBlock && Boolean(msg.thinking.trim());
                   const hasTrace = showThinking || msg.toolCalls.length > 0;
                   const ts = formatMessageTimestamp(msg.timestamp);
+                  const hasCopyableText = msg.text.trim().length > 0;
+                  const showFooter =
+                    shouldShowAssistantFooter({ messages, index, isStreaming }) &&
+                    Boolean(ts.label || hasCopyableText || onRetryMessage);
                   const retryable =
+                    showFooter &&
                     Boolean(onRetryMessage) &&
                     canRetryAssistantMessage({
                       composerUnlocked,
@@ -371,51 +377,53 @@ export function MessageList({
                             </div>
                           )}
 
-                          <MessageFooter className="gap-1.5 px-0 text-[10.5px] font-normal text-muted-foreground/75">
-                            {ts.label && (
-                              <time
-                                dateTime={new Date(msg.timestamp).toISOString()}
-                                title={ts.full}
-                              >
-                                {ts.label}
-                              </time>
-                            )}
-                            {!msg.streaming && (
-                              <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover/message:opacity-100">
-                                {msg.text && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleCopy(msg.id, msg.text)}
-                                    className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground cursor-pointer"
-                                    aria-label={t(locale, "copyMessage")}
-                                    title={
-                                      copiedId === msg.id
-                                        ? t(locale, "copied")
-                                        : t(locale, "copy")
-                                    }
-                                  >
-                                    {copiedId === msg.id ? (
-                                      <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                                    ) : (
-                                      <Copy className="h-3 w-3" />
-                                    )}
-                                  </button>
-                                )}
-                                {onRetryMessage && (
-                                  <button
-                                    type="button"
-                                    disabled={!retryable}
-                                    onClick={() => void onRetryMessage(msg.id)}
-                                    className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                                    aria-label={t(locale, "retryReply")}
-                                    title={t(locale, "retryReply")}
-                                  >
-                                    <RotateCcw className="h-3 w-3" />
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </MessageFooter>
+                          {showFooter && (
+                            <MessageFooter className="gap-1.5 px-0 text-[10.5px] font-normal text-muted-foreground/75">
+                              {ts.label && (
+                                <time
+                                  dateTime={new Date(msg.timestamp).toISOString()}
+                                  title={ts.full}
+                                >
+                                  {ts.label}
+                                </time>
+                              )}
+                              {(hasCopyableText || onRetryMessage) && (
+                                <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover/message:opacity-100">
+                                  {hasCopyableText && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopy(msg.id, msg.text)}
+                                      className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground cursor-pointer"
+                                      aria-label={t(locale, "copyMessage")}
+                                      title={
+                                        copiedId === msg.id
+                                          ? t(locale, "copied")
+                                          : t(locale, "copy")
+                                      }
+                                    >
+                                      {copiedId === msg.id ? (
+                                        <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                                      ) : (
+                                        <Copy className="h-3 w-3" />
+                                      )}
+                                    </button>
+                                  )}
+                                  {onRetryMessage && (
+                                    <button
+                                      type="button"
+                                      disabled={!retryable}
+                                      onClick={() => void onRetryMessage(msg.id)}
+                                      className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                                      aria-label={t(locale, "retryReply")}
+                                      title={t(locale, "retryReply")}
+                                    >
+                                      <RotateCcw className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </MessageFooter>
+                          )}
                         </MessageContent>
                       </Message>
                     </MessageScrollerItem>

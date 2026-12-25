@@ -12,7 +12,9 @@ import {
   canRetryAssistantMessage,
   findPrecedingUserMessage,
   formatMessageTimestamp,
+  isLastAssistantInTurn,
   matchForkEntryId,
+  shouldShowAssistantFooter,
 } from "../src/sidepanel/lib/message-actions.ts";
 import { canUnlockComposer } from "../src/sidepanel/lib/session-loading.ts";
 import {
@@ -418,4 +420,250 @@ test("applyRpcEvent preserves first-received timestamp when stream omits timesta
     message: { role: "assistant", timestamp: 1_700_000_456_000 },
   });
   assert.equal(state.messages[2]!.timestamp, 1_700_000_456_000);
+});
+
+test("applyRpcEvent handles thinking_end content, implicit thinkingDone, and message_end content fallback", () => {
+  // 1. thinking_end carrying content without prior thinking_delta.
+  let s1 = createEmptyChatState();
+  s1 = applyRpcEvent(s1, { type: "message_start", message: { role: "assistant" } });
+  s1 = applyRpcEvent(s1, {
+    type: "message_update",
+    assistantMessageEvent: {
+      type: "thinking_end",
+      contentIndex: 0,
+      content: "Full reasoning from thinking_end",
+    },
+  });
+  assert.equal(s1.messages[0]?.thinking, "Full reasoning from thinking_end");
+  assert.equal(s1.messages[0]?.thinkingDone, true);
+
+  // 2. text_delta after thinking_delta marks thinkingDone = true even without thinking_end.
+  let s2 = createEmptyChatState();
+  s2 = applyRpcEvent(s2, { type: "message_start", message: { role: "assistant" } });
+  s2 = applyRpcEvent(s2, {
+    type: "message_update",
+    assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "draft " },
+  });
+  assert.equal(s2.messages[0]?.thinkingDone, false);
+  s2 = applyRpcEvent(s2, {
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Answer" },
+  });
+  assert.equal(s2.messages[0]?.thinkingDone, true);
+
+  // 3. toolcall_start after thinking_delta also marks thinkingDone = true.
+  let s3 = createEmptyChatState();
+  s3 = applyRpcEvent(s3, { type: "message_start", message: { role: "assistant" } });
+  s3 = applyRpcEvent(s3, {
+    type: "message_update",
+    assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "plan" },
+  });
+  assert.equal(s3.messages[0]?.thinkingDone, false);
+  s3 = applyRpcEvent(s3, {
+    type: "message_update",
+    assistantMessageEvent: {
+      type: "toolcall_start",
+      contentIndex: 1,
+      id: "tc-1",
+      toolName: "read",
+    },
+  });
+  assert.equal(s3.messages[0]?.thinkingDone, true);
+
+  // 4. message_end carrying message.content thinking/text blocks fills empty buffer.
+  let s4 = createEmptyChatState();
+  s4 = applyRpcEvent(s4, { type: "message_start", message: { role: "assistant" } });
+  s4 = applyRpcEvent(s4, {
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Fallback reasoning" },
+        { type: "text", text: "Fallback answer" },
+      ],
+    },
+  });
+  assert.equal(s4.messages[0]?.thinking, "Fallback reasoning");
+  assert.equal(s4.messages[0]?.text, "Fallback answer");
+  assert.equal(s4.messages[0]?.thinkingDone, true);
+  assert.equal(s4.messages[0]?.streaming, false);
+});
+
+test("shouldShowAssistantFooter and isLastAssistantInTurn handle multi-step, streaming, abort, and error turns", () => {
+  const ts = 1_700_000_000_000;
+  const makeMsg = (overrides: Record<string, unknown> & { id: string; role: "user" | "assistant" | "system" }) => ({
+    text: "",
+    thinking: "",
+    toolCalls: [],
+    timestamp: ts,
+    streaming: false,
+    ...overrides,
+  });
+
+  // Multi-step turn: user -> toolCall -> toolCall -> final answer.
+  const multiStep = [
+    makeMsg({ id: "u1", role: "user", text: "Check repo" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "read", args: "{}", status: "success" }],
+    }),
+    makeMsg({
+      id: "a2",
+      role: "assistant",
+      toolCalls: [{ id: "t2", name: "bash", args: "{}", status: "success" }],
+    }),
+    makeMsg({ id: "a3", role: "assistant", text: "All good." }),
+  ];
+  assert.equal(isLastAssistantInTurn(multiStep, 1), false);
+  assert.equal(isLastAssistantInTurn(multiStep, 2), false);
+  assert.equal(isLastAssistantInTurn(multiStep, 3), true);
+  assert.equal(shouldShowAssistantFooter({ messages: multiStep, index: 1, isStreaming: false }), false);
+  assert.equal(shouldShowAssistantFooter({ messages: multiStep, index: 2, isStreaming: false }), false);
+  assert.equal(shouldShowAssistantFooter({ messages: multiStep, index: 3, isStreaming: false }), true);
+  assert.equal(findPrecedingUserMessage(multiStep, "a3")?.id, "u1");
+
+  // System retry notice between tool call and final answer.
+  const withSystem = [
+    makeMsg({ id: "u1", role: "user", text: "Run" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "bash", args: "{}", status: "success" }],
+    }),
+    makeMsg({ id: "sys1", role: "system", text: "Retrying (1/3)", level: "warn" }),
+    makeMsg({ id: "a2", role: "assistant", text: "Done." }),
+  ];
+  assert.equal(shouldShowAssistantFooter({ messages: withSystem, index: 1, isStreaming: false }), false);
+  assert.equal(shouldShowAssistantFooter({ messages: withSystem, index: 3, isStreaming: false }), true);
+  assert.equal(findPrecedingUserMessage(withSystem, "a2")?.id, "u1");
+
+  // Active streaming trailing turn hides trailing tool-call footer while keeping earlier turn footer.
+  const twoTurnsStreaming = [
+    makeMsg({ id: "u1", role: "user", text: "Q1" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "read", args: "{}", status: "success" }],
+    }),
+    makeMsg({ id: "a2", role: "assistant", text: "Answer 1" }),
+    makeMsg({ id: "u2", role: "user", text: "Q2" }),
+    makeMsg({
+      id: "a3",
+      role: "assistant",
+      toolCalls: [{ id: "t2", name: "bash", args: "{}", status: "success" }],
+    }),
+  ];
+  assert.equal(shouldShowAssistantFooter({ messages: twoTurnsStreaming, index: 1, isStreaming: true }), false);
+  assert.equal(shouldShowAssistantFooter({ messages: twoTurnsStreaming, index: 2, isStreaming: true }), true);
+  assert.equal(shouldShowAssistantFooter({ messages: twoTurnsStreaming, index: 4, isStreaming: true }), false);
+
+  // Pure tool-call trailing message with running/pending or no text when idle.
+  const runningTool = [
+    makeMsg({ id: "u1", role: "user", text: "Inspect" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "bash", args: "{}", status: "running" }],
+    }),
+  ];
+  assert.equal(shouldShowAssistantFooter({ messages: runningTool, index: 1, isStreaming: false }), false);
+  assert.equal(shouldShowAssistantFooter({ messages: runningTool, index: 1, isStreaming: true }), false);
+
+  const pendingTool = [
+    makeMsg({ id: "u1", role: "user", text: "Inspect" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "bash", args: "{}", status: "pending" }],
+    }),
+  ];
+  assert.equal(shouldShowAssistantFooter({ messages: pendingTool, index: 1, isStreaming: false }), false);
+
+  const donePureTool = [
+    makeMsg({ id: "u1", role: "user", text: "Inspect" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "bash", args: "{}", status: "success" }],
+    }),
+  ];
+  assert.equal(shouldShowAssistantFooter({ messages: donePureTool, index: 1, isStreaming: false }), false);
+
+  // Aborted pure tool-call message stays retryable with footer.
+  const abortedTurn = [
+    makeMsg({ id: "u1", role: "user", text: "Inspect" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "read", args: "{}", status: "success" }],
+    }),
+    makeMsg({
+      id: "a2",
+      role: "assistant",
+      toolCalls: [{ id: "t2", name: "bash", args: "{}", status: "running" }],
+      aborted: true,
+    }),
+  ];
+  assert.equal(shouldShowAssistantFooter({ messages: abortedTurn, index: 1, isStreaming: false }), false);
+  assert.equal(shouldShowAssistantFooter({ messages: abortedTurn, index: 2, isStreaming: false }), true);
+  assert.equal(
+    canRetryAssistantMessage({
+      composerUnlocked: true,
+      isStreaming: false,
+      messages: abortedTurn,
+      message: abortedTurn[2]!,
+    }),
+    true,
+  );
+
+  // Errored terminal message after intermediate tool call stays retryable with footer.
+  const erroredTurn = [
+    makeMsg({ id: "u1", role: "user", text: "Inspect" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "read", args: "{}", status: "success" }],
+    }),
+    makeMsg({
+      id: "a2",
+      role: "assistant",
+      errorMessage: "Provider 503",
+    }),
+  ];
+  assert.equal(shouldShowAssistantFooter({ messages: erroredTurn, index: 1, isStreaming: false }), false);
+  assert.equal(shouldShowAssistantFooter({ messages: erroredTurn, index: 2, isStreaming: false }), true);
+  assert.equal(
+    canRetryAssistantMessage({
+      composerUnlocked: true,
+      isStreaming: false,
+      messages: erroredTurn,
+      message: erroredTurn[2]!,
+    }),
+    true,
+  );
+
+  // Two completed turns with tool calls + final answers: only the two final answers show footer.
+  const twoCompleted = [
+    makeMsg({ id: "u1", role: "user", text: "Q1" }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      toolCalls: [{ id: "t1", name: "read", args: "{}", status: "success" }],
+    }),
+    makeMsg({ id: "a2", role: "assistant", text: "A1" }),
+    makeMsg({ id: "u2", role: "user", text: "Q2" }),
+    makeMsg({
+      id: "a3",
+      role: "assistant",
+      toolCalls: [{ id: "t2", name: "bash", args: "{}", status: "success" }],
+    }),
+    makeMsg({ id: "a4", role: "assistant", text: "A2" }),
+  ];
+  assert.deepEqual(
+    twoCompleted.map((_, index) =>
+      shouldShowAssistantFooter({ messages: twoCompleted, index, isStreaming: false }),
+    ),
+    [false, false, true, false, false, true],
+  );
 });

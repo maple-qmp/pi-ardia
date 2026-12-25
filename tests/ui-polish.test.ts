@@ -221,6 +221,300 @@ test("MessageList renders AI Elements Radix native structure while preserving co
   assert.ok(hiddenThinkingHtml.includes("read"));
 });
 
+test("MessageList renders ThinkingBlock expanded while streaming and collapsed when completed", async (t) => {
+  const cacheRoot = resolve("node_modules/.cache");
+  mkdirSync(cacheRoot, { recursive: true });
+  const dir = mkdtempSync(join(cacheRoot, "pi-ardia-thinking-polish-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const { MessageList } = await bundleAndImport<MessageListModule>(
+    dir,
+    "src/sidepanel/components/MessageList.tsx",
+    "message-list-thinking",
+  );
+
+  const now = new Date(2026, 11, 25, 10, 20, 0).getTime();
+  const streamingHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "think-stream",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Why?",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now,
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "",
+          thinking: "LIVE_THINKING_CONTENT",
+          thinkingDone: false,
+          toolCalls: [],
+          timestamp: now + 1000,
+          streaming: true,
+        },
+      ],
+      locale: "zh-CN",
+      hideThinkingBlock: false,
+      composerUnlocked: true,
+      isStreaming: true,
+      onRetryMessage: () => {},
+    }),
+  );
+
+  assert.ok(streamingHtml.includes("正在思考…"));
+  assert.ok(streamingHtml.includes('data-state="open"'));
+  assert.ok(streamingHtml.includes("LIVE_THINKING_CONTENT"));
+
+  const completedHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "think-done",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Why?",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now,
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "Because.",
+          thinking: "DONE_THINKING_CONTENT",
+          thinkingDone: true,
+          toolCalls: [],
+          timestamp: now + 1000,
+          streaming: false,
+        },
+      ],
+      locale: "zh-CN",
+      hideThinkingBlock: false,
+      composerUnlocked: true,
+      isStreaming: false,
+      onRetryMessage: () => {},
+    }),
+  );
+
+  assert.ok(completedHtml.includes("思考过程"));
+  assert.ok(completedHtml.includes('data-state="closed"'));
+});
+
+test("MessageList shows timestamp and retry only on final assistant answer or terminal abort/error", async (t) => {
+  const cacheRoot = resolve("node_modules/.cache");
+  mkdirSync(cacheRoot, { recursive: true });
+  const dir = mkdtempSync(join(cacheRoot, "pi-ardia-footer-polish-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const { MessageList } = await bundleAndImport<MessageListModule>(
+    dir,
+    "src/sidepanel/components/MessageList.tsx",
+    "message-list-footer",
+  );
+
+  const countOccurrences = (haystack: string, needle: string): number =>
+    haystack.split(needle).length - 1;
+
+  const extractAssistantSection = (html: string): string => {
+    const start = html.indexOf('data-slot="message" data-align="start"');
+    assert.ok(start >= 0, "expected assistant message markup");
+    return html.slice(start);
+  };
+
+  const now = new Date(2026, 11, 25, 10, 30, 0).getTime();
+
+  // 1. Multi-step turn: toolCall -> toolCall -> final answer.
+  const multiStepHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "multi-step",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Inspect project",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now,
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "",
+          thinking: "",
+          toolCalls: [{ id: "t1", name: "read", args: '{"path":"a.ts"}', status: "success" }],
+          timestamp: now + 1000,
+          streaming: false,
+        },
+        {
+          id: "a2",
+          role: "assistant",
+          text: "",
+          thinking: "",
+          toolCalls: [{ id: "t2", name: "bash", args: '{"command":"ls"}', status: "success" }],
+          timestamp: now + 2000,
+          streaming: false,
+        },
+        {
+          id: "a3",
+          role: "assistant",
+          text: "FINAL_ANSWER_TEXT",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now + 3000,
+          streaming: false,
+        },
+      ],
+      locale: "zh-CN",
+      hideThinkingBlock: false,
+      composerUnlocked: true,
+      isStreaming: false,
+      onRetryMessage: () => {},
+    }),
+  );
+
+  const multiAssistantHtml = extractAssistantSection(multiStepHtml);
+  assert.ok(multiAssistantHtml.includes("read"));
+  assert.ok(multiAssistantHtml.includes("ls"));
+  assert.ok(multiAssistantHtml.includes("FINAL_ANSWER_TEXT"));
+  assert.equal(countOccurrences(multiAssistantHtml, 'data-slot="message-footer"'), 1);
+  assert.equal(countOccurrences(multiAssistantHtml, "<time"), 1);
+  assert.equal(countOccurrences(multiAssistantHtml, 'aria-label="重试"'), 1);
+  assert.equal(countOccurrences(multiAssistantHtml, 'aria-label="复制消息"'), 1);
+
+  const finalIdx = multiAssistantHtml.indexOf("FINAL_ANSWER_TEXT");
+  assert.ok(multiAssistantHtml.indexOf('data-slot="message-footer"') > finalIdx);
+
+  // 2. Trailing pure tool-call message while streaming and when idle: no assistant footer.
+  for (const isStreaming of [true, false]) {
+    const trailingToolHtml = renderToStaticMarkup(
+      createElement(MessageList, {
+        sessionKey: `trailing-${String(isStreaming)}`,
+        messages: [
+          {
+            id: "u1",
+            role: "user",
+            text: "Run command",
+            thinking: "",
+            toolCalls: [],
+            timestamp: now,
+          },
+          {
+            id: "a1",
+            role: "assistant",
+            text: "",
+            thinking: "",
+            toolCalls: [{ id: "t1", name: "bash", args: '{"command":"sleep 1"}', status: "running" }],
+            timestamp: now + 1000,
+            streaming: false,
+          },
+        ],
+        locale: "zh-CN",
+        hideThinkingBlock: false,
+        composerUnlocked: true,
+        isStreaming,
+        onRetryMessage: () => {},
+      }),
+    );
+
+    const assistantHtml = extractAssistantSection(trailingToolHtml);
+    assert.equal(countOccurrences(assistantHtml, 'data-slot="message-footer"'), 0);
+    assert.equal(countOccurrences(assistantHtml, "<time"), 0);
+    assert.equal(countOccurrences(assistantHtml, 'aria-label="重试"'), 0);
+  }
+
+  // 3. Aborted trailing pure tool-call message shows footer + enabled retry (no copy button).
+  const abortedHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "aborted-turn",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Run command",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now,
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "",
+          thinking: "",
+          toolCalls: [{ id: "t1", name: "bash", args: '{"command":"ls"}', status: "running" }],
+          aborted: true,
+          timestamp: now + 1000,
+          streaming: false,
+        },
+      ],
+      locale: "zh-CN",
+      hideThinkingBlock: false,
+      composerUnlocked: true,
+      isStreaming: false,
+      onRetryMessage: () => {},
+    }),
+  );
+  const abortedAssistantHtml = extractAssistantSection(abortedHtml);
+  assert.equal(countOccurrences(abortedAssistantHtml, 'data-slot="message-footer"'), 1);
+  assert.equal(countOccurrences(abortedAssistantHtml, "<time"), 1);
+  assert.equal(countOccurrences(abortedAssistantHtml, 'aria-label="重试"'), 1);
+  assert.equal(countOccurrences(abortedAssistantHtml, 'aria-label="复制消息"'), 0);
+  assert.match(abortedAssistantHtml, /<button[^>]*aria-label="重试"[^>]*>/);
+  assert.doesNotMatch(abortedAssistantHtml, /<button[^>]*disabled=""[^>]*aria-label="重试"/);
+
+  // 4. Errored terminal message after intermediate tool call: only error message gets footer + retry.
+  const erroredHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "errored-turn",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Run command",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now,
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "",
+          thinking: "",
+          toolCalls: [{ id: "t1", name: "read", args: '{"path":"x.ts"}', status: "success" }],
+          timestamp: now + 1000,
+          streaming: false,
+        },
+        {
+          id: "a2",
+          role: "assistant",
+          text: "",
+          thinking: "",
+          toolCalls: [],
+          errorMessage: "Provider 503",
+          timestamp: now + 2000,
+          streaming: false,
+        },
+      ],
+      locale: "zh-CN",
+      hideThinkingBlock: false,
+      composerUnlocked: true,
+      isStreaming: false,
+      onRetryMessage: () => {},
+    }),
+  );
+  const erroredAssistantHtml = extractAssistantSection(erroredHtml);
+  assert.equal(countOccurrences(erroredAssistantHtml, 'data-slot="message-footer"'), 1);
+  assert.equal(countOccurrences(erroredAssistantHtml, "<time"), 1);
+  assert.equal(countOccurrences(erroredAssistantHtml, 'aria-label="重试"'), 1);
+  assert.equal(countOccurrences(erroredAssistantHtml, 'aria-label="复制消息"'), 0);
+  const errIdx = erroredAssistantHtml.indexOf("Provider 503");
+  assert.ok(erroredAssistantHtml.indexOf('data-slot="message-footer"') > errIdx);
+  assert.doesNotMatch(erroredAssistantHtml, /<button[^>]*disabled=""[^>]*aria-label="重试"/);
+});
+
 test("Composer renders InputGroup Radix primitives with active page context, restore pill, and toolbar controls", async (t) => {
   const cacheRoot = resolve("node_modules/.cache");
   mkdirSync(cacheRoot, { recursive: true });
