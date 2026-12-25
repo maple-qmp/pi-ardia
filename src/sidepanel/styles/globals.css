@@ -442,3 +442,23 @@ body {
 .dark .hljs-deletion {
   color: #fca5a5;
 }
+
+/* Mermaid diagram containers (narrow side panel + zoom modal) */
+.pi-mermaid-svg svg {
+  display: block;
+  height: auto;
+  max-width: none;
+}
+.pi-mermaid-zoom-fit svg {
+  display: block;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 4.5rem);
+  width: auto;
+  height: auto;
+}
+.pi-mermaid-zoom-manual svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: none;
+}

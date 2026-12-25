@@ -1,15 +1,41 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import hljs from "highlight.js/lib/common";
 import { Check, Copy, ExternalLink, Image as ImageIcon, RefreshCw } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { LocaleId } from "../../shared/protocol.ts";
 import { t } from "../lib/i18n.ts";
+import {
+  isFencedCodeBlockClosed,
+  isMermaidLanguage,
+  type MarkdownPosition,
+} from "../lib/mermaid-fence.ts";
 import { classifyMarkdownImageUrl } from "../lib/url-safety.ts";
+import { MermaidBlock } from "./MermaidBlock.tsx";
 
 export interface MarkdownRendererProps {
   content: string;
   locale: LocaleId;
+  streaming?: boolean;
+}
+
+const MarkdownRenderContext = createContext<{ content: string; streaming: boolean }>({
+  content: "",
+  streaming: false,
+});
+
+function MermaidFenceBlock({
+  code,
+  position,
+  locale,
+}: {
+  code: string;
+  position?: MarkdownPosition;
+  locale: LocaleId;
+}) {
+  const { content } = useContext(MarkdownRenderContext);
+  const isClosed = isFencedCodeBlockClosed(content, position);
+  return <MermaidBlock code={code} isClosed={isClosed} locale={locale} />;
 }
 
 export type ImageCardStatus = "idle" | "loaded" | "error";
@@ -289,7 +315,13 @@ function CodeBlock({
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   locale,
+  streaming = false,
 }: MarkdownRendererProps) {
+  const renderContextValue = useMemo(
+    () => ({ content, streaming }),
+    [content, streaming],
+  );
+
   const components = useMemo<Components>(
     () => ({
       a({ href, children, ...props }) {
@@ -322,14 +354,24 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       pre({ children }) {
         return <>{children}</>;
       },
-      code({ className, children, ...props }) {
+      code({ node, className, children, ...props }) {
         const raw = String(children ?? "");
         const match = /language-([^\s]+)/.exec(className ?? "");
         const isBlock = Boolean(match) || raw.includes("\n");
         if (isBlock) {
+          const language = match?.[1] ?? "";
+          if (isMermaidLanguage(language)) {
+            return (
+              <MermaidFenceBlock
+                code={raw}
+                position={node?.position}
+                locale={locale}
+              />
+            );
+          }
           return (
             <CodeBlock
-              language={match?.[1] ?? ""}
+              language={language}
               code={raw}
               locale={locale}
             />
@@ -346,10 +388,12 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   );
 
   return (
-    <div className="pi-md text-[13.5px] leading-relaxed text-foreground">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {content}
-      </ReactMarkdown>
-    </div>
+    <MarkdownRenderContext.Provider value={renderContextValue}>
+      <div className="pi-md text-[13.5px] leading-relaxed text-foreground">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+          {content}
+        </ReactMarkdown>
+      </div>
+    </MarkdownRenderContext.Provider>
   );
 });
