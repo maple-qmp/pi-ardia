@@ -1,4 +1,8 @@
 import { stripBrowserContext } from "../../shared/context-engine.ts";
+import {
+  matchesUserPromptText,
+  summarizeUserMessageText,
+} from "../../shared/skill-blocks.ts";
 import type { ChatMessage } from "./chat-state.ts";
 
 export interface ForkMessageEntry {
@@ -327,7 +331,7 @@ export function canBranchFromMessage(opts: {
 }): boolean {
   if (!opts.composerUnlocked || opts.isStreaming) return false;
   if (opts.message.role === "user") {
-    return stripBrowserContext(opts.message.text).length > 0;
+    return summarizeUserMessageText(opts.message.text).length > 0;
   }
   if (opts.message.role === "assistant") {
     return !opts.message.streaming;
@@ -421,20 +425,19 @@ export function matchForkEntryId(
     (msg) => msg.role === "user" && msg.id === targetMessageId,
   );
   if (!targetUser) return null;
-  const targetClean = stripBrowserContext(targetUser.text);
 
-  // 1. Exact ordinal + stripped text match.
+  // 1. Exact ordinal + normalized prompt text match (handles compact <-> expanded skill blocks).
   const atOrdinal = forkMessages[ordinal];
-  if (atOrdinal && stripBrowserContext(atOrdinal.text) === targetClean) {
+  if (atOrdinal && matchesUserPromptText(atOrdinal.text, targetUser.text)) {
     return atOrdinal.entryId;
   }
 
-  // 2. Closest stripped text match to the ordinal position.
+  // 2. Closest normalized prompt text match to the ordinal position.
   let best: { entryId: string; distance: number } | null = null;
   for (let i = 0; i < forkMessages.length; i += 1) {
     const entry = forkMessages[i];
     if (!entry) continue;
-    if (stripBrowserContext(entry.text) !== targetClean) continue;
+    if (!matchesUserPromptText(entry.text, targetUser.text)) continue;
     const distance = Math.abs(i - ordinal);
     if (!best || distance < best.distance) {
       best = { entryId: entry.entryId, distance };
@@ -459,7 +462,7 @@ export function canEditUserMessage(opts: {
     opts.composerUnlocked &&
     !opts.isStreaming &&
     opts.message.role === "user" &&
-    stripBrowserContext(opts.message.text).length > 0
+    summarizeUserMessageText(opts.message.text).length > 0
   );
 }
 

@@ -52,7 +52,7 @@ import {
   resetStreamingState,
 } from "./chat-state.ts";
 import { canUnlockComposer } from "./session-loading.ts";
-import { stripBrowserContext } from "../../shared/context-engine.ts";
+import { summarizeUserMessageText } from "../../shared/skill-blocks.ts";
 import {
   type ForkMessageEntry,
   type SessionEntryLike,
@@ -1209,7 +1209,7 @@ export class BridgeClient {
         return {
           entryId,
           role: target.role,
-          text: target.role === "user" ? stripBrowserContext(target.text) : target.text,
+          text: target.role === "user" ? summarizeUserMessageText(target.text) : target.text,
           leafId,
         };
       }
@@ -1235,7 +1235,7 @@ export class BridgeClient {
           return {
             entryId,
             role: "user",
-            text: stripBrowserContext(target.text),
+            text: summarizeUserMessageText(target.text),
           };
         }
       }
@@ -1274,7 +1274,7 @@ export class BridgeClient {
     const rollbackLeafId = branchData?.previousLeafId ?? resolved.leafId ?? null;
     const prefillText =
       typeof branchData?.text === "string" && branchData.text.trim()
-        ? branchData.text
+        ? summarizeUserMessageText(branchData.text)
         : resolved.text;
 
     const epoch = this.nextEpoch();
@@ -1365,7 +1365,8 @@ export class BridgeClient {
         };
       }
 
-      const rawPrefill = typeof data?.text === "string" ? stripBrowserContext(data.text) : "";
+      const rawPrefill =
+        typeof data?.text === "string" ? summarizeUserMessageText(data.text) : "";
       const prefillText = rawPrefill || resolved.text;
       this.update({
         sessionId: null,

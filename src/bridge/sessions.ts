@@ -26,7 +26,7 @@ import type {
   SessionReferenceSummary,
 } from "../shared/protocol.ts";
 import { compactHistoryEntry } from "../shared/agent-stop.ts";
-import { stripBrowserContext } from "../shared/context-engine.ts";
+import { summarizeUserMessageText } from "../shared/skill-blocks.ts";
 import { samePath, isWindowsPath } from "../shared/paths.ts";
 import { createJsonlParser } from "./jsonl.ts";
 
@@ -471,7 +471,7 @@ function shortenSummaryText(text: string, maxChars: number): string {
 
 function extractSummaryText(content: unknown, isUser: boolean): string {
   if (typeof content === "string") {
-    return isUser ? stripBrowserContext(content) : content.trim();
+    return isUser ? summarizeUserMessageText(content) : content.trim();
   }
   if (!Array.isArray(content)) return "";
   const parts: string[] = [];
@@ -487,7 +487,7 @@ function extractSummaryText(content: unknown, isUser: boolean): string {
   }
   if (hasImage) parts.push("[image]");
   const joined = parts.join("\n").trim();
-  return isUser ? stripBrowserContext(joined) : joined;
+  return isUser ? summarizeUserMessageText(joined) : joined;
 }
 
 function clampSummaryOption(
@@ -883,7 +883,7 @@ function extractUserEntryText(entry: Record<string, unknown>): string | undefine
     }
     raw = parts.join("\n").trim();
   }
-  const stripped = stripBrowserContext(raw).trim();
+  const stripped = summarizeUserMessageText(raw).trim();
   return stripped || undefined;
 }
 

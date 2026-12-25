@@ -3,7 +3,7 @@
 // bare issue numbers (`#12`), supports multi-word narrowing, excludes current
 // and already-attached sessions.
 
-import { stripBrowserContext } from "../../shared/context-engine.ts";
+import { summarizeUserMessageText } from "../../shared/skill-blocks.ts";
 import type { SessionInfo } from "../../shared/protocol.ts";
 
 export const MAX_SESSION_REFERENCES = 4;
@@ -40,7 +40,7 @@ export function resolveSessionDisplayTitle(
   const name = session.name?.trim();
   if (name) return name;
   if (session.firstMessage) {
-    const cleaned = stripBrowserContext(session.firstMessage).replace(/\s+/g, " ").trim();
+    const cleaned = summarizeUserMessageText(session.firstMessage).replace(/\s+/g, " ").trim();
     if (cleaned) return cleaned.length > 48 ? `${cleaned.slice(0, 48)}…` : cleaned;
   }
   return fallback;
@@ -53,7 +53,7 @@ function sessionRecency(session: SessionInfo): number {
 function scoreSession(session: SessionInfo, lowerTerm: string): number {
   const name = (session.name ?? "").toLowerCase();
   const firstMessage = session.firstMessage
-    ? stripBrowserContext(session.firstMessage).toLowerCase()
+    ? summarizeUserMessageText(session.firstMessage).toLowerCase()
     : "";
   const cwdBase = session.cwd
     ? (session.cwd.split(/[\\/]/).pop() ?? session.cwd).toLowerCase()

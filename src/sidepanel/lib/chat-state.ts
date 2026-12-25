@@ -1,4 +1,5 @@
 import { stripBrowserContext } from "../../shared/context-engine.ts";
+import { isOptimisticSkillMatch } from "../../shared/skill-blocks.ts";
 import type { RpcEvent } from "../../shared/protocol.ts";
 
 export type ToolStatus = "pending" | "running" | "success" | "error";
@@ -454,13 +455,15 @@ export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
       if (role === "user") {
         const text = stripBrowserContext(extractTextFromContent(rawMsg?.content));
         if (!text) return state;
-        // Skip duplicate if we already appended an optimistic user message with same text.
+        // Skip duplicate if we already appended an optimistic user message matching this text
+        // (including `/skill:<name>` expanded by Pi CLI into `<skill ...>...</skill>`).
         const last = state.messages.at(-1);
-        if (last?.role === "user" && last.optimistic && last.text === text) {
+        if (last?.role === "user" && last.optimistic && isOptimisticSkillMatch(last.text, text)) {
           const updated = state.messages.slice();
           const explicitTs = rawMsg ? readExplicitTimestamp(rawMsg) : null;
           updated[updated.length - 1] = {
             ...last,
+            text,
             optimistic: false,
             ...(explicitTs !== null ? { timestamp: explicitTs } : {}),
           };

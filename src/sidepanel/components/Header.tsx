@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { stripBrowserContext } from "../../shared/context-engine.ts";
+import { summarizeUserMessageText } from "../../shared/skill-blocks.ts";
 import type { LocaleId, SessionInfo, ThemePreference } from "../../shared/protocol.ts";
 import { formatRelativeTime, t } from "../lib/i18n.ts";
 import { cn } from "../lib/utils.ts";
@@ -175,7 +175,7 @@ function sessionLabel(session: SessionInfo, locale: LocaleId): string {
   const name = session.name?.trim();
   if (name) return name;
   if (session.firstMessage) {
-    const cleaned = stripBrowserContext(session.firstMessage).replace(/\s+/g, " ").trim();
+    const cleaned = summarizeUserMessageText(session.firstMessage).replace(/\s+/g, " ").trim();
     if (cleaned) return cleaned.length > 48 ? `${cleaned.slice(0, 48)}…` : cleaned;
   }
   return t(locale, "untitledSession");
