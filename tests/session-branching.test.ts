@@ -126,6 +126,7 @@ test("branchSessionInPlace appends custom pi-ardia:branch entry without mutating
   const mid = branchSessionInPlace(file, "u2", "before", root);
   assert.equal(mid.sessionId, "sess-orig");
   assert.equal(mid.parentId, "cmp1");
+  assert.equal(mid.previousLeafId, "a2");
   assert.equal(mid.text, "Second question");
   assert.match(mid.branchEntryId, /^[0-9a-f]{8}$/);
 
@@ -146,6 +147,11 @@ test("branchSessionInPlace appends custom pi-ardia:branch entry without mutating
   assert.ok(midSummary.summary.includes("First question"));
   assert.ok(midSummary.summary.includes("First answer"));
   assert.equal(midSummary.summary.includes("Second question"), false);
+
+  // Compensating rollback back to previousLeafId ("a2") restores full transcript.
+  const rollback = branchSessionInPlace(file, mid.previousLeafId!, "at", root);
+  assert.equal(rollback.parentId, "a2");
+  assert.equal(readSessionSummary(file, root).messageCount, 4);
 
   // Root branch before u1 sets parentId: null and yields empty active summary.
   const rootBranch = branchSessionInPlace(file, "u1", "before", root);
@@ -168,11 +174,17 @@ test("branchSessionInPlace appends custom pi-ardia:branch entry without mutating
   symlinkSync(outside, linkPath);
   const txtPath = join(root, "notes.txt");
   writeFileSync(txtPath, "nope\n", "utf8");
+  const dirJsonl = join(root, "dir.jsonl");
+  mkdirSync(dirJsonl, { recursive: true });
   const missingFile = join(root, "missing.jsonl");
 
   for (const badPath of [outside, linkPath, txtPath]) {
     assert.throws(() => branchSessionInPlace(badPath, "u1", "before", root));
   }
+  assert.throws(
+    () => branchSessionInPlace(dirJsonl, "u1", "before", root),
+    (err: unknown) => err instanceof Error && err.message === "invalid session file",
+  );
   assert.throws(
     () => branchSessionInPlace(missingFile, "u1", "before", root),
     (err: unknown) => err instanceof Error && err.message === "session not found",
@@ -184,6 +196,31 @@ test("branchSessionInPlace appends custom pi-ardia:branch entry without mutating
       err.message.includes("entry not found") &&
       !err.message.includes(root),
   );
+
+  // Multimodal user message must NOT inject literal "[image]" into prefill text.
+  const mmFile = join(root, "multimodal.jsonl");
+  writeFileSync(
+    mmFile,
+    [
+      JSON.stringify({ type: "session", version: 3, id: "mm-1", cwd: "/tmp", timestamp: "2026-12-25T00:00:00.000Z" }),
+      JSON.stringify({
+        type: "message",
+        id: "u-mm",
+        parentId: null,
+        timestamp: "2026-12-25T00:00:01.000Z",
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: "Describe this" },
+            { type: "image", data: "AA==", mimeType: "image/png" },
+          ],
+        },
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  assert.equal(branchSessionInPlace(mmFile, "u-mm", "before", root).text, "Describe this");
+  assert.equal(createBranchedSessionFile(mmFile, "u-mm", "before", root).text, "Describe this");
 });
 
 test("createBranchedSessionFile creates independent 0o600 JSONL, re-chains labels, leaves original untouched, and enforces boundaries", (t) => {
@@ -251,9 +288,15 @@ test("createBranchedSessionFile creates independent 0o600 JSONL, re-chains label
   // Security & error cases.
   const linkPath = join(root, "escape.jsonl");
   symlinkSync(outside, linkPath);
+  const dirJsonl = join(root, "fork-dir.jsonl");
+  mkdirSync(dirJsonl, { recursive: true });
   for (const badPath of [outside, linkPath]) {
     assert.throws(() => createBranchedSessionFile(badPath, "a1", "at", root));
   }
+  assert.throws(
+    () => createBranchedSessionFile(dirJsonl, "a1", "at", root),
+    (err: unknown) => err instanceof Error && err.message === "invalid session file",
+  );
   assert.throws(
     () => createBranchedSessionFile(join(root, "missing.jsonl"), "a1", "at", root),
     (err: unknown) => err instanceof Error && err.message === "session not found",
@@ -406,7 +449,49 @@ test(
     assert.equal(data0.sessionId, "real-orig-id");
     assert.equal(data0.messageCount, 4);
 
-    // 2. Test New session from assistant message a1 BEFORE mutating orig.jsonl.
+    // 2. Direct SAME-FILE reload (no prior switch away): branch before u2 -> switch_session(orig).
+    const leafBeforeMid = parseJsonl(realOrigFile).at(-1)?.id;
+    const branchedMid = branchSessionInPlace(realOrigFile, "u2", "before", sessionDir);
+    assert.equal(branchedMid.sessionId, "real-orig-id");
+    assert.equal(branchedMid.parentId, "a1");
+    assert.equal(branchedMid.previousLeafId, leafBeforeMid);
+    assert.equal(branchedMid.text, "Second real question");
+
+    const swMid = await rpcCall({ type: "switch_session", sessionPath: realOrigFile });
+    assert.equal(swMid.success, true);
+    assert.equal((swMid.data as { cancelled?: boolean }).cancelled, false);
+    const stateMid = await rpcCall({ type: "get_state" });
+    const dataMid = stateMid.data as { sessionId: string; sessionFile: string; messageCount: number };
+    assert.equal(dataMid.sessionId, "real-orig-id", "same-file branch must keep the same sessionId");
+    assert.equal(dataMid.messageCount, 2, "pi must reload only u1 + a1 on the new active leaf");
+
+    const msgsMid = await rpcCall({ type: "get_messages" });
+    const msgArr = (msgsMid.data as { messages: Array<{ role: string; content: unknown }> }).messages;
+    assert.equal(msgArr.length, 2);
+    assert.equal(msgArr[0]?.role, "user");
+    assert.equal(msgArr[1]?.role, "assistant");
+
+    // 3. Direct ROOT branch (parentId: null) on same file -> 0 active messages.
+    const branchedRoot = branchSessionInPlace(realOrigFile, "u1", "before", sessionDir);
+    assert.equal(branchedRoot.parentId, null);
+    const swRoot = await rpcCall({ type: "switch_session", sessionPath: realOrigFile });
+    assert.equal(swRoot.success, true);
+    const stateRoot = await rpcCall({ type: "get_state" });
+    const dataRoot = stateRoot.data as { sessionId: string; messageCount: number };
+    assert.equal(dataRoot.sessionId, "real-orig-id");
+    assert.equal(dataRoot.messageCount, 0);
+
+    // 4. Compensation rollback back to previousLeafId restores all 4 messages.
+    const rolledBack = branchSessionInPlace(realOrigFile, branchedMid.previousLeafId!, "at", sessionDir);
+    assert.equal(rolledBack.parentId, branchedMid.previousLeafId);
+    const swRollback = await rpcCall({ type: "switch_session", sessionPath: realOrigFile });
+    assert.equal(swRollback.success, true);
+    const stateRollback = await rpcCall({ type: "get_state" });
+    const dataRollback = stateRollback.data as { sessionId: string; messageCount: number };
+    assert.equal(dataRollback.sessionId, "real-orig-id");
+    assert.equal(dataRollback.messageCount, 4);
+
+    // 5. Fork independent session from assistant message a1; orig.jsonl stays byte-for-byte unchanged.
     const origBytesBeforeFork = readFileSync(realOrigFile);
     const forked = createBranchedSessionFile(realOrigFile, "a1", "at", sessionDir);
     assert.deepEqual(readFileSync(realOrigFile), origBytesBeforeFork, "orig.jsonl must remain untouched by fork");
@@ -419,26 +504,6 @@ test(
     assert.equal(dataFork.sessionId, forked.sessionId);
     assert.notEqual(dataFork.sessionId, "real-orig-id");
     assert.equal(dataFork.messageCount, 2);
-
-    // 3. Test Edit from here (in-session branch before u2) on orig.jsonl.
-    const branched = branchSessionInPlace(realOrigFile, "u2", "before", sessionDir);
-    assert.equal(branched.sessionId, "real-orig-id");
-    assert.equal(branched.parentId, "a1");
-    assert.equal(branched.text, "Second real question");
-
-    const swOrig = await rpcCall({ type: "switch_session", sessionPath: realOrigFile });
-    assert.equal(swOrig.success, true);
-    assert.equal((swOrig.data as { cancelled?: boolean }).cancelled, false);
-    const stateOrig = await rpcCall({ type: "get_state" });
-    const dataOrig = stateOrig.data as { sessionId: string; sessionFile: string; messageCount: number };
-    assert.equal(dataOrig.sessionId, "real-orig-id", "in-session branch must keep the same sessionId");
-    assert.equal(dataOrig.messageCount, 2, "pi must reload only u1 + a1 on the new active leaf");
-
-    const msgsOrig = await rpcCall({ type: "get_messages" });
-    const msgArr = (msgsOrig.data as { messages: Array<{ role: string; content: unknown }> }).messages;
-    assert.equal(msgArr.length, 2);
-    assert.equal(msgArr[0]?.role, "user");
-    assert.equal(msgArr[1]?.role, "assistant");
 
     // Verify all original entries (u1, a1, u2, a2) remain preserved in the JSONL tree.
     const origEntries = parseJsonl(realOrigFile);

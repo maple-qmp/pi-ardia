@@ -522,15 +522,28 @@ interface SummaryNode {
  * bounded active-branch transcript containing only user prompts and final
  * assistant replies (skipping thinking, tool calls, tool results, and bash logs).
  */
+function assertRegularSessionFile(safePath: string): void {
+  let st;
+  try {
+    st = statSync(safePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error("session not found");
+    }
+    throw error;
+  }
+  if (!st.isFile()) {
+    throw new Error("invalid session file");
+  }
+}
+
 export function readSessionSummary(
   targetPath: string,
   allowedRoot: string = defaultSessionDir(),
   options?: { maxChars?: number; maxMessages?: number },
 ): SessionReferenceSummary {
   const safePath = assertSessionPathWithinRoot(targetPath, allowedRoot);
-  if (!existsSync(safePath)) {
-    throw new Error("session not found");
-  }
+  assertRegularSessionFile(safePath);
   const maxChars = clampSummaryOption(
     options?.maxChars,
     DEFAULT_SESSION_SUMMARY_MAX_CHARS,
@@ -852,8 +865,26 @@ function extractUserEntryText(entry: Record<string, unknown>): string | undefine
   if (entry.type !== "message") return undefined;
   const msg = entry.message as { role?: unknown; content?: unknown } | undefined;
   if (!msg || typeof msg !== "object" || msg.role !== "user") return undefined;
-  const text = extractSummaryText(msg.content, true);
-  return text || undefined;
+  const content = msg.content;
+  let raw = "";
+  if (typeof content === "string") {
+    raw = content;
+  } else if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const item of content) {
+      if (typeof item === "string") {
+        parts.push(item);
+        continue;
+      }
+      const block = item as { type?: unknown; text?: unknown } | null;
+      if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string" && block.text) {
+        parts.push(block.text);
+      }
+    }
+    raw = parts.join("\n").trim();
+  }
+  const stripped = stripBrowserContext(raw).trim();
+  return stripped || undefined;
 }
 
 /**
@@ -868,14 +899,13 @@ export function branchSessionInPlace(
   allowedRoot: string = defaultSessionDir(),
 ): BranchInSessionResult {
   const safePath = assertSessionPathWithinRoot(targetPath, allowedRoot);
-  if (!existsSync(safePath)) {
-    throw new Error("session not found");
-  }
+  assertRegularSessionFile(safePath);
   if (typeof entryId !== "string" || entryId.trim().length === 0) {
     throw new Error("invalid entry id");
   }
 
   let sessionId: string | undefined;
+  let previousLeafId: string | null = null;
   const byId = new Map<string, Record<string, unknown>>();
   scanSessionLines(safePath, (line) => {
     const entry = parseSessionLine(line);
@@ -888,6 +918,7 @@ export function branchSessionInPlace(
     }
     if (typeof entry.id === "string" && entry.id.length > 0) {
       byId.set(entry.id, entry);
+      previousLeafId = entry.id;
     }
   });
 
@@ -907,16 +938,30 @@ export function branchSessionInPlace(
 
   let fd: number;
   try {
-    fd = openSync(safePath, fsConstants.O_RDWR | fsConstants.O_APPEND);
+    fd = openSync(
+      safePath,
+      fsConstants.O_RDWR | fsConstants.O_APPEND | (fsConstants.O_NOFOLLOW ?? 0),
+    );
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") {
       throw new Error("session not found");
+    }
+    if (code === "ELOOP") {
+      throw new Error("invalid session path");
+    }
+    if (code === "EISDIR") {
+      throw new Error("invalid session file");
     }
     throw error;
   }
 
   try {
-    const size = fstatSync(fd).size;
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile()) {
+      throw new Error("invalid session file");
+    }
+    const size = fdStat.size;
     const { needsNewline } = sessionTail(fd, size);
     if (fstatSync(fd).size !== size) throw new Error("SESSION_TAIL_CHANGED");
     const record = {
@@ -938,6 +983,7 @@ export function branchSessionInPlace(
     ...(sessionId ? { sessionId } : {}),
     branchEntryId,
     parentId: branchParentId,
+    previousLeafId,
     ...(text ? { text } : {}),
   };
 }
@@ -954,9 +1000,7 @@ export function createBranchedSessionFile(
   allowedRoot: string = defaultSessionDir(),
 ): ForkSessionFromEntryResult {
   const safePath = assertSessionPathWithinRoot(targetPath, allowedRoot);
-  if (!existsSync(safePath)) {
-    throw new Error("session not found");
-  }
+  assertRegularSessionFile(safePath);
   if (typeof entryId !== "string" || entryId.trim().length === 0) {
     throw new Error("invalid entry id");
   }

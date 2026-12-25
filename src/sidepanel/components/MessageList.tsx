@@ -39,7 +39,6 @@ import { ThinkingBlock } from "./ThinkingBlock.tsx";
 import { ToolCallCard } from "./ToolCallCard.tsx";
 import { TurnExecutionGroup } from "./TurnExecutionGroup.tsx";
 import { Bubble, BubbleContent } from "./ui/bubble.tsx";
-import { Button } from "./ui/button.tsx";
 import { Message, MessageContent, MessageFooter } from "./ui/message.tsx";
 import {
   MessageScroller,
@@ -61,7 +60,6 @@ export interface MessageListProps {
   composerUnlocked?: boolean;
   isStreaming?: boolean;
   pendingInteraction?: PendingExtensionInteraction | null;
-  onEditMessage?: (messageId: string, nextText: string) => Promise<void> | void;
   onEditFromHere?: (messageId: string) => Promise<void> | void;
   onNewSessionFromMessage?: (messageId: string) => Promise<void> | void;
   onRetryMessage?: (assistantMessageId: string) => Promise<void> | void;
@@ -83,7 +81,6 @@ export function MessageList({
   composerUnlocked = false,
   isStreaming = false,
   pendingInteraction = null,
-  onEditMessage,
   onEditFromHere,
   onNewSessionFromMessage,
   onRetryMessage,
@@ -92,9 +89,6 @@ export function MessageList({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevScrollTopRef = useRef(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState("");
-  const [submittingEdit, setSubmittingEdit] = useState(false);
   const [branchingKey, setBranchingKey] = useState<string | null>(null);
   const [userDetached, setUserDetached] = useState(false);
 
@@ -175,29 +169,6 @@ export function MessageList({
       }, 1600);
     } catch {
       // Ignore clipboard failures.
-    }
-  };
-
-  const startEdit = (msg: ChatMessage) => {
-    setEditingId(msg.id);
-    setEditDraft(stripBrowserContext(msg.text));
-  };
-
-  const cancelEdit = () => {
-    setEditingId(null);
-    setEditDraft("");
-  };
-
-  const submitEdit = async (messageId: string) => {
-    const trimmed = editDraft.trim();
-    if (!trimmed || submittingEdit || !onEditMessage) return;
-    setSubmittingEdit(true);
-    try {
-      await onEditMessage(messageId, trimmed);
-      setEditingId(null);
-      setEditDraft("");
-    } finally {
-      setSubmittingEdit(false);
     }
   };
 
@@ -451,10 +422,8 @@ export function MessageList({
                   if (msg.role === "user") {
                     const cleanText = stripBrowserContext(msg.text);
                     const ts = formatMessageTimestamp(msg.timestamp);
-                    const isEditing = editingId === msg.id;
-                    const hasEditHandler = Boolean(onEditFromHere || onEditMessage);
                     const editable =
-                      hasEditHandler &&
+                      Boolean(onEditFromHere) &&
                       canEditUserMessage({
                         composerUnlocked,
                         isStreaming,
@@ -471,68 +440,6 @@ export function MessageList({
                     const forkBranchKey = `fork:${msg.id}`;
                     const isEditingBranch = branchingKey === editBranchKey;
                     const isForkingBranch = branchingKey === forkBranchKey;
-
-                    if (isEditing) {
-                      return (
-                        <MessageScrollerItem
-                          key={msg.id}
-                          messageId={msg.id}
-                          scrollAnchor
-                        >
-                          <Message align="end">
-                            <MessageContent>
-                              <div className="w-full max-w-[92%] rounded-2xl border border-ring/50 bg-card p-2 shadow-xs">
-                                <textarea
-                                  value={editDraft}
-                                  onChange={(e) => setEditDraft(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (
-                                      e.key === "Enter" &&
-                                      !e.shiftKey &&
-                                      !e.nativeEvent.isComposing &&
-                                      e.keyCode !== 229
-                                    ) {
-                                      e.preventDefault();
-                                      void submitEdit(msg.id);
-                                    } else if (e.key === "Escape") {
-                                      e.preventDefault();
-                                      cancelEdit();
-                                    }
-                                  }}
-                                  rows={Math.min(
-                                    6,
-                                    Math.max(2, editDraft.split("\n").length),
-                                  )}
-                                  placeholder={t(locale, "editPlaceholder")}
-                                  autoFocus
-                                  className="block w-full resize-none bg-transparent text-[13px] leading-relaxed text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
-                                />
-                                <div className="mt-1.5 flex items-center justify-end gap-1.5">
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="xs"
-                                    disabled={submittingEdit}
-                                    onClick={cancelEdit}
-                                  >
-                                    {t(locale, "cancel")}
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    disabled={submittingEdit || !editDraft.trim()}
-                                    onClick={() => void submitEdit(msg.id)}
-                                  >
-                                    {t(locale, "saveAndSend")}
-                                  </Button>
-                                </div>
-                              </div>
-                            </MessageContent>
-                          </Message>
-                        </MessageScrollerItem>
-                      );
-                    }
-
                     const isCopied = copiedId === msg.id;
 
                     return (
@@ -578,30 +485,18 @@ export function MessageList({
                                     <Copy className="h-3 w-3" />
                                   )}
                                 </button>
-                                {hasEditHandler && (
+                                {onEditFromHere && (
                                   <button
                                     type="button"
                                     disabled={!editable || branchingKey !== null}
-                                    onClick={() => {
-                                      if (onEditFromHere) {
-                                        void runBranchAction(editBranchKey, () =>
-                                          onEditFromHere(msg.id),
-                                        );
-                                      } else {
-                                        startEdit(msg);
-                                      }
-                                    }}
+                                    onClick={() =>
+                                      void runBranchAction(editBranchKey, () =>
+                                        onEditFromHere(msg.id),
+                                      )
+                                    }
                                     className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                                    aria-label={
-                                      onEditFromHere
-                                        ? t(locale, "editFromHere")
-                                        : t(locale, "edit")
-                                    }
-                                    title={
-                                      onEditFromHere
-                                        ? t(locale, "editFromHereTitle")
-                                        : t(locale, "edit")
-                                    }
+                                    aria-label={t(locale, "editFromHere")}
+                                    title={t(locale, "editFromHereTitle")}
                                   >
                                     {isEditingBranch ? (
                                       <Loader2 className="h-3 w-3 animate-spin" />

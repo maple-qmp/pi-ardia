@@ -1876,3 +1876,226 @@ test("BridgeClient.newSessionFromMessage forks user via rpc:fork and assistant v
 
   client.dispose();
 });
+
+test("BridgeClient.editFromHere compensates disk branch marker on switch_session cancel/fail and reports resyncNeeded when compensation fails", async () => {
+  const sockets: FakeWebSocket[] = [];
+  const client = new BridgeClient({
+    storage: new MemoryStorage(),
+    ensureBridge: async () => ({
+      url: "http://127.0.0.1:7362",
+      wsUrl: "ws://127.0.0.1:7362?token=tok",
+      port: 7362,
+      started: false,
+    }),
+    createWebSocket: (url) => {
+      const ws = new FakeWebSocket(url);
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  await client.connect();
+  const ws = sockets[0]!;
+  ws.emitOpen();
+  await flushMicrotasks();
+  const initState = ws.sent.find((f) => f.payload.type === "get_state")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "response", command: "get_state", id: initState.payload.id, success: true, data: { sessionId: "sess-rb", sessionFile: "/s/rb.jsonl" } },
+  });
+  await flushMicrotasks();
+  const initMsg = ws.sent.find((f) => f.payload.type === "get_messages")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_messages",
+      id: initMsg.payload.id,
+      success: true,
+      data: {
+        messages: [
+          { id: "u1", role: "user", timestamp: 1000, content: [{ type: "text", text: "One" }] },
+          { id: "a1", role: "assistant", timestamp: 2000, content: [{ type: "text", text: "Reply" }] },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-rb");
+  await flushMicrotasks();
+
+  const runCancelOrFail = async (mode: "cancel" | "fail", compOk: boolean) => {
+    const p = client.editFromHere("u1");
+    await flushMicrotasks();
+    const eReq = ws.sent.filter((f) => f.payload.type === "get_entries").at(-1)!;
+    ws.emitFrame({
+      channel: "rpc",
+      payload: {
+        type: "response",
+        command: "get_entries",
+        id: eReq.payload.id,
+        success: true,
+        data: {
+          leafId: "e-a1",
+          entries: [
+            { type: "message", id: "e-u1", parentId: null, message: { role: "user", content: "One" } },
+            { type: "message", id: "e-a1", parentId: "e-u1", message: { role: "assistant", content: [{ type: "text", text: "Reply" }] } },
+          ],
+        },
+      },
+    });
+    await flushMicrotasks();
+    const brReq = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "branchInSession").at(-1)!;
+    ws.emitFrame({
+      channel: "ide",
+      payload: {
+        id: brReq.payload.id,
+        ok: true,
+        data: { path: "/s/rb.jsonl", sessionId: "sess-rb", branchEntryId: "br-x", parentId: null, previousLeafId: "e-a1", text: "One" },
+      },
+    });
+    await flushMicrotasks();
+    const swReq = ws.sent.filter((f) => f.channel === "rpc" && f.payload.type === "switch_session").at(-1)!;
+    if (mode === "cancel") {
+      ws.emitFrame({
+        channel: "rpc",
+        payload: { type: "response", command: "switch_session", id: swReq.payload.id, success: true, data: { cancelled: true } },
+      });
+    } else {
+      ws.emitFrame({
+        channel: "rpc",
+        payload: { type: "response", command: "switch_session", id: swReq.payload.id, success: false, error: "boom" },
+      });
+    }
+    await flushMicrotasks();
+    const compReq = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "branchInSession").at(-1)!;
+    assert.notEqual(compReq.payload.id, brReq.payload.id, "must send compensating branchInSession request");
+    assert.equal(compReq.payload.entryId, "e-a1");
+    assert.equal(compReq.payload.position, "at");
+    ws.emitFrame({
+      channel: "ide",
+      payload: compOk
+        ? { id: compReq.payload.id, ok: true, data: { path: "/s/rb.jsonl", branchEntryId: "br-comp", parentId: "e-a1" } }
+        : { id: compReq.payload.id, ok: false, error: "disk full" },
+    });
+    return await p;
+  };
+
+  // 1. Cancelled + compensation succeeds.
+  assert.deepEqual(await runCancelOrFail("cancel", true), { ok: false, reason: "cancelled" });
+  assert.equal(client.getSnapshot().sessionId, "sess-rb");
+  assert.equal(client.getSnapshot().chat.messages.length, 2);
+  assert.equal(client.getSnapshot().composerUnlocked, true);
+
+  // 2. Failed + compensation fails -> resyncNeeded: true.
+  assert.deepEqual(await runCancelOrFail("fail", false), {
+    ok: false,
+    reason: "branch_failed",
+    resyncNeeded: true,
+  });
+  assert.equal(client.getSnapshot().sessionId, "sess-rb");
+  assert.equal(client.getSnapshot().composerUnlocked, true);
+
+  client.dispose();
+});
+
+test("BridgeClient.newSessionFromMessage deletes orphan forked session file when switch_session cancels or fails", async () => {
+  const sockets: FakeWebSocket[] = [];
+  const client = new BridgeClient({
+    storage: new MemoryStorage(),
+    ensureBridge: async () => ({
+      url: "http://127.0.0.1:7362",
+      wsUrl: "ws://127.0.0.1:7362?token=tok",
+      port: 7362,
+      started: false,
+    }),
+    createWebSocket: (url) => {
+      const ws = new FakeWebSocket(url);
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  await client.connect();
+  const ws = sockets[0]!;
+  ws.emitOpen();
+  await flushMicrotasks();
+  const initState = ws.sent.find((f) => f.payload.type === "get_state")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "response", command: "get_state", id: initState.payload.id, success: true, data: { sessionId: "sess-orig", sessionFile: "/s/orig.jsonl" } },
+  });
+  await flushMicrotasks();
+  const initMsg = ws.sent.find((f) => f.payload.type === "get_messages")!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "get_messages",
+      id: initMsg.payload.id,
+      success: true,
+      data: {
+        messages: [
+          { id: "u1", role: "user", timestamp: 1000, content: [{ type: "text", text: "Hi" }] },
+          { id: "a1", role: "assistant", timestamp: 2000, content: [{ type: "text", text: "Hello" }] },
+        ],
+      },
+    },
+  });
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-orig");
+  await flushMicrotasks();
+
+  for (const mode of ["cancel", "fail"] as const) {
+    const p = client.newSessionFromMessage("a1");
+    await flushMicrotasks();
+    const eReq = ws.sent.filter((f) => f.payload.type === "get_entries").at(-1)!;
+    ws.emitFrame({
+      channel: "rpc",
+      payload: {
+        type: "response",
+        command: "get_entries",
+        id: eReq.payload.id,
+        success: true,
+        data: {
+          leafId: "e-a1",
+          entries: [
+            { type: "message", id: "e-u1", parentId: null, message: { role: "user", content: "Hi" } },
+            { type: "message", id: "e-a1", parentId: "e-u1", message: { role: "assistant", content: [{ type: "text", text: "Hello" }] } },
+          ],
+        },
+      },
+    });
+    await flushMicrotasks();
+    const forkReq = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "forkSessionFromEntry").at(-1)!;
+    const orphanPath = `/s/orphan-${mode}.jsonl`;
+    ws.emitFrame({
+      channel: "ide",
+      payload: { id: forkReq.payload.id, ok: true, data: { path: orphanPath, sessionId: `sess-orphan-${mode}` } },
+    });
+    await flushMicrotasks();
+    const swReq = ws.sent.filter((f) => f.channel === "rpc" && f.payload.type === "switch_session").at(-1)!;
+    ws.emitFrame({
+      channel: "rpc",
+      payload:
+        mode === "cancel"
+          ? { type: "response", command: "switch_session", id: swReq.payload.id, success: true, data: { cancelled: true } }
+          : { type: "response", command: "switch_session", id: swReq.payload.id, success: false, error: "switch failed" },
+    });
+    await flushMicrotasks();
+    const delReq = ws.sent.filter((f) => f.channel === "ide" && f.payload.type === "deleteSession").at(-1)!;
+    assert.ok(delReq, `expected orphan deleteSession on ${mode}`);
+    assert.equal(delReq.payload.path, orphanPath);
+    ws.emitFrame({
+      channel: "ide",
+      payload: { id: delReq.payload.id, ok: true },
+    });
+    const res = await p;
+    assert.deepEqual(res, { ok: false, reason: mode === "cancel" ? "cancelled" : "branch_failed" });
+    assert.equal(client.getSnapshot().sessionId, "sess-orig");
+    assert.equal(client.getSnapshot().sessionPath, "/s/orig.jsonl");
+    assert.equal(client.getSnapshot().composerUnlocked, true);
+  }
+
+  client.dispose();
+});

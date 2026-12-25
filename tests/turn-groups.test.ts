@@ -453,4 +453,46 @@ test("MessageList SSR renders streaming latest-step, collapsed summary, error au
   assert.ok(interactCardIdx > interactGroupIdx && interactCardIdx < interactContentEnd);
   const groupStateMatch = interactionHtml.match(/data-slot="turn-execution-group"[\s\S]*?data-state="(open|closed)"/);
   assert.equal(groupStateMatch?.[1], "open", "group must stay open while interaction is pending");
+
+  // 5. Final assistant message carrying errorMessage keeps preceding execution group expanded.
+  const finalErrMessages: ChatMessage[] = [
+    makeMsg({ id: "u1", role: "user", text: "Deploy", timestamp: now }),
+    makeMsg({
+      id: "a1",
+      role: "assistant",
+      thinking: "Check state",
+      thinkingDone: true,
+      toolCalls: [
+        { id: "t1", name: "read", args: '{"path":"ok.ts"}', status: "success", durationMs: 30 },
+      ],
+      timestamp: now + 500,
+    }),
+    makeMsg({
+      id: "a2",
+      role: "assistant",
+      errorMessage: "Provider 503",
+      timestamp: now + 1000,
+    }),
+  ];
+  const finalErrItems = buildTurnRenderItems(finalErrMessages, {
+    hideThinkingBlock: false,
+    isStreaming: false,
+  });
+  assert.equal(finalErrItems[1]?.kind, "turn_group");
+  if (finalErrItems[1]?.kind === "turn_group") {
+    assert.equal(finalErrItems[1].group.hasError, true);
+  }
+  const finalErrHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "tg-final-err",
+      locale: "zh-CN",
+      composerUnlocked: true,
+      isStreaming: false,
+      messages: finalErrMessages,
+    }),
+  );
+  assert.ok(finalErrHtml.includes('data-has-error="true"'));
+  assert.ok(finalErrHtml.includes("Provider 503"));
+  const finalErrState = finalErrHtml.match(/data-slot="turn-execution-group"[\s\S]*?data-state="(open|closed)"/);
+  assert.equal(finalErrState?.[1], "open", "turn group must stay open when final message errors");
 });

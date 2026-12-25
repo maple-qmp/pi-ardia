@@ -14,6 +14,7 @@ export interface SessionEntryLike {
   message?: {
     role?: string;
     content?: unknown;
+    timestamp?: number | string;
     stopReason?: string;
     errorMessage?: string;
   };
@@ -150,6 +151,50 @@ function buildActiveContextEntries(
  * ChatMessage (`user` or `assistant`), ignoring abandoned branches and handling
  * compaction boundaries + browser-context-wrapped user prompts.
  */
+function readEntryMsgTimestamp(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
+  if (typeof raw === "string") {
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) return num;
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function matchByTimestampOrOrdinal(
+  candidates: ReadonlyArray<{ entryId: string; timestamp: number | null }>,
+  targetTimestamp: number,
+  ordinal: number,
+  renderedCount: number,
+): string | null {
+  const atOrdinal = candidates[ordinal];
+  if (
+    atOrdinal &&
+    targetTimestamp > 0 &&
+    atOrdinal.timestamp !== null &&
+    atOrdinal.timestamp === targetTimestamp
+  ) {
+    return atOrdinal.entryId;
+  }
+  if (targetTimestamp > 0) {
+    let best: { entryId: string; distance: number } | null = null;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const entry = candidates[i]!;
+      if (entry.timestamp !== targetTimestamp) continue;
+      const distance = Math.abs(i - ordinal);
+      if (!best || distance < best.distance) {
+        best = { entryId: entry.entryId, distance };
+      }
+    }
+    if (best) return best.entryId;
+  }
+  if (candidates.length === renderedCount && atOrdinal) {
+    return atOrdinal.entryId;
+  }
+  return null;
+}
+
 export function resolveActiveBranchEntryId(
   entries: readonly SessionEntryLike[],
   leafId: string | null | undefined,
@@ -164,30 +209,60 @@ export function resolveActiveBranchEntryId(
 
   if (target.role === "user") {
     const forkEntries: ForkMessageEntry[] = [];
+    const compactedUsers: Array<{ entryId: string; timestamp: number | null }> = [];
+    let hasContent = false;
     for (const entry of activePath) {
       if (entry.type !== "message" || !entry.id || entry.message?.role !== "user") continue;
+      compactedUsers.push({
+        entryId: entry.id,
+        timestamp: readEntryMsgTimestamp(entry.message.timestamp),
+      });
+      if (entry.message.content === undefined) continue;
+      hasContent = true;
       const cleaned = stripBrowserContext(extractEntryText(entry.message.content));
       if (!cleaned) continue;
       forkEntries.push({ entryId: entry.id, text: cleaned });
     }
-    return matchForkEntryId(forkEntries, messages, targetMessageId);
+    if (hasContent) {
+      return matchForkEntryId(forkEntries, messages, targetMessageId);
+    }
+    if (compactedUsers.length === 0) return null;
+    const renderedUsers = messages.filter((m) => m.role === "user");
+    const ordinal = renderedUsers.findIndex((m) => m.id === targetMessageId);
+    if (ordinal < 0) return null;
+    return matchByTimestampOrOrdinal(
+      compactedUsers,
+      target.timestamp,
+      ordinal,
+      renderedUsers.length,
+    );
   }
 
-  // Assistant message matching (same non-empty filter as parseHistoryMessages).
+  // Assistant message matching (supports both full entries and bridge-compacted
+  // get_entries responses where `content` has been stripped).
   const assistantEntries: Array<{
     entryId: string;
+    hasContent: boolean;
     text: string;
     toolIds: string[];
+    timestamp: number | null;
   }> = [];
+  let anyHasContent = false;
   for (const entry of activePath) {
     if (entry.type !== "message" || !entry.id || entry.message?.role !== "assistant") {
       continue;
     }
-    if (!isNonEmptyAssistantEntry(entry.message)) continue;
+    const entryHasContent = entry.message.content !== undefined;
+    if (entryHasContent) {
+      anyHasContent = true;
+      if (!isNonEmptyAssistantEntry(entry.message)) continue;
+    }
     assistantEntries.push({
       entryId: entry.id,
-      text: extractEntryText(entry.message.content).trim(),
-      toolIds: extractEntryToolIds(entry.message.content),
+      hasContent: entryHasContent,
+      text: entryHasContent ? extractEntryText(entry.message.content).trim() : "",
+      toolIds: entryHasContent ? extractEntryToolIds(entry.message.content) : [],
+      timestamp: readEntryMsgTimestamp(entry.message.timestamp),
     });
   }
   if (assistantEntries.length === 0) return null;
@@ -195,6 +270,15 @@ export function resolveActiveBranchEntryId(
   const renderedAssistants = messages.filter((m) => m.role === "assistant");
   const ordinal = renderedAssistants.findIndex((m) => m.id === targetMessageId);
   if (ordinal < 0) return null;
+
+  if (!anyHasContent) {
+    return matchByTimestampOrOrdinal(
+      assistantEntries,
+      target.timestamp,
+      ordinal,
+      renderedAssistants.length,
+    );
+  }
 
   const targetText = target.text.trim();
   const targetToolIds = target.toolCalls.map((tc) => tc.id).filter(Boolean);
@@ -209,7 +293,7 @@ export function resolveActiveBranchEntryId(
 
   // 2. Exact ordinal + trimmed text match.
   const atOrdinal = assistantEntries[ordinal];
-  if (atOrdinal && atOrdinal.text === targetText) {
+  if (atOrdinal && atOrdinal.hasContent && atOrdinal.text === targetText) {
     return atOrdinal.entryId;
   }
 
@@ -218,7 +302,7 @@ export function resolveActiveBranchEntryId(
     let best: { entryId: string; distance: number } | null = null;
     for (let i = 0; i < assistantEntries.length; i += 1) {
       const entry = assistantEntries[i];
-      if (!entry || entry.text !== targetText) continue;
+      if (!entry || !entry.hasContent || entry.text !== targetText) continue;
       const distance = Math.abs(i - ordinal);
       if (!best || distance < best.distance) {
         best = { entryId: entry.entryId, distance };
@@ -227,12 +311,13 @@ export function resolveActiveBranchEntryId(
     if (best) return best.entryId;
   }
 
-  // 4. Positional fallback when counts match.
-  if (assistantEntries.length === renderedAssistants.length && atOrdinal) {
-    return atOrdinal.entryId;
-  }
-
-  return null;
+  // 4. Timestamp or positional fallback when counts match.
+  return matchByTimestampOrOrdinal(
+    assistantEntries,
+    target.timestamp,
+    ordinal,
+    renderedAssistants.length,
+  );
 }
 
 export function canBranchFromMessage(opts: {
@@ -248,6 +333,53 @@ export function canBranchFromMessage(opts: {
     return !opts.message.streaming;
   }
   return false;
+}
+
+export type RetryTurnOutcome =
+  | { sent: true }
+  | { sent: false; reason: "busy" | "cancelled" | "branch_failed"; resyncNeeded?: boolean };
+
+/**
+ * Strictly gate retry re-send on a successful branch operation so a failed
+ * branch lookup/switch never silently appends a duplicate prompt at the tail.
+ */
+export async function executeRetryTurn(params: {
+  userMessageId: string;
+  editFromHere: (messageId: string) => Promise<{
+    ok: boolean;
+    reason?: "busy" | "entry_not_found" | "cancelled" | "branch_failed";
+    resyncNeeded?: boolean;
+  }>;
+  forkBeforeUserMessage: (messageId: string) => Promise<{
+    forked: boolean;
+    reason?: "busy" | "entry_not_found" | "cancelled" | "fork_failed";
+  }>;
+  sendPrompt: () => Promise<void> | void;
+}): Promise<RetryTurnOutcome> {
+  const inSession = await params.editFromHere(params.userMessageId);
+  if (inSession.ok) {
+    await params.sendPrompt();
+    return { sent: true };
+  }
+  if (inSession.reason === "cancelled" || inSession.reason === "busy") {
+    return { sent: false, reason: inSession.reason };
+  }
+  if (inSession.resyncNeeded) {
+    return { sent: false, reason: "branch_failed", resyncNeeded: true };
+  }
+  if (inSession.reason !== "branch_failed") {
+    return { sent: false, reason: "branch_failed" };
+  }
+
+  const forked = await params.forkBeforeUserMessage(params.userMessageId);
+  if (forked.forked) {
+    await params.sendPrompt();
+    return { sent: true };
+  }
+  if (forked.reason === "cancelled" || forked.reason === "busy") {
+    return { sent: false, reason: forked.reason };
+  }
+  return { sent: false, reason: "branch_failed" };
 }
 
 export function getUserMessageOrdinal(

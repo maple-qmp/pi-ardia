@@ -100,6 +100,7 @@ export interface BranchActionResult {
   sessionId?: string | null;
   sessionPath?: string | null;
   reason?: "busy" | "entry_not_found" | "cancelled" | "branch_failed";
+  resyncNeeded?: boolean;
 }
 
 export interface BridgeSnapshot {
@@ -1186,6 +1187,7 @@ export class BridgeClient {
     entryId: string;
     role: "user" | "assistant";
     text: string;
+    leafId?: string | null;
   } | null> {
     const target = this.snapshot.chat.messages.find((m) => m.id === targetMessageId);
     if (!target || (target.role !== "user" && target.role !== "assistant")) return null;
@@ -1208,6 +1210,7 @@ export class BridgeClient {
           entryId,
           role: target.role,
           text: target.role === "user" ? stripBrowserContext(target.text) : target.text,
+          leafId,
         };
       }
     }
@@ -1268,6 +1271,7 @@ export class BridgeClient {
       return { ok: false, reason: "branch_failed" };
     }
     const branchData = branchRes.data as Partial<BranchInSessionResult> | undefined;
+    const rollbackLeafId = branchData?.previousLeafId ?? resolved.leafId ?? null;
     const prefillText =
       typeof branchData?.text === "string" && branchData.text.trim()
         ? branchData.text
@@ -1282,6 +1286,16 @@ export class BridgeClient {
     if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "branch_failed" };
     const swData = asRecord(swRes?.data);
     if (!swRes?.success || swData?.cancelled === true) {
+      let compensated = false;
+      if (rollbackLeafId) {
+        const compRes = await this.sendIde({
+          type: "branchInSession",
+          path: sessionPath,
+          entryId: rollbackLeafId,
+          position: "at",
+        }).catch(() => null);
+        compensated = compRes?.ok === true;
+      }
       if (this.snapshot.phase === "connected") {
         this.update({
           sessionId: prevSessionId,
@@ -1293,6 +1307,7 @@ export class BridgeClient {
       return {
         ok: false,
         reason: swData?.cancelled === true ? "cancelled" : "branch_failed",
+        ...(!compensated ? { resyncNeeded: true } : {}),
       };
     }
 
@@ -1393,6 +1408,7 @@ export class BridgeClient {
     if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "branch_failed" };
     const swData = asRecord(swRes?.data);
     if (!swRes?.success || swData?.cancelled === true) {
+      await this.sendIde({ type: "deleteSession", path: forkData.path }).catch(() => null);
       if (this.snapshot.phase === "connected") {
         this.update({
           sessionId: prevSessionId,

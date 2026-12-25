@@ -253,6 +253,9 @@ export function buildTurnRenderItems(
       if (isFinalAnswer) {
         finalMessage = current;
         finalMessageIndex = k;
+        if (current.errorMessage) {
+          hasErrorNotice = true;
+        }
       } else {
         if (current.errorMessage) {
           hasErrorNotice = true;

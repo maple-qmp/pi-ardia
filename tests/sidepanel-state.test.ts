@@ -11,6 +11,7 @@ import {
   canBranchFromMessage,
   canEditUserMessage,
   canRetryAssistantMessage,
+  executeRetryTurn,
   findPrecedingUserMessage,
   formatMessageTimestamp,
   isLastAssistantInTurn,
@@ -931,4 +932,117 @@ test("applyRpcEvent tracks interactive extension_ui_request in pendingInteractio
   // agent_settled clears pendingInteraction.
   state = applyRpcEvent(state, { type: "agent_settled" });
   assert.equal(state.pendingInteraction, null);
+});
+
+test("executeRetryTurn never calls sendPrompt unless branching succeeds", async () => {
+  const runCase = async (
+    editRes: { ok: boolean; reason?: "busy" | "entry_not_found" | "cancelled" | "branch_failed"; resyncNeeded?: boolean },
+    forkRes?: { forked: boolean; reason?: "busy" | "entry_not_found" | "cancelled" | "fork_failed" },
+  ) => {
+    let forkCalls = 0;
+    let sendCalls = 0;
+    const outcome = await executeRetryTurn({
+      userMessageId: "u1",
+      editFromHere: async () => editRes,
+      forkBeforeUserMessage: async () => {
+        forkCalls += 1;
+        return forkRes ?? { forked: false, reason: "fork_failed" };
+      },
+      sendPrompt: async () => {
+        sendCalls += 1;
+      },
+    });
+    return { outcome, forkCalls, sendCalls };
+  };
+
+  // 1. In-session branch succeeds -> sends once, no fork fallback.
+  assert.deepEqual(await runCase({ ok: true }), {
+    outcome: { sent: true },
+    forkCalls: 0,
+    sendCalls: 1,
+  });
+
+  // 2. entry_not_found -> MUST NOT fallback or send duplicate prompt.
+  assert.deepEqual(await runCase({ ok: false, reason: "entry_not_found" }), {
+    outcome: { sent: false, reason: "branch_failed" },
+    forkCalls: 0,
+    sendCalls: 0,
+  });
+
+  // 3. branch_failed + fork_failed -> MUST NOT send duplicate prompt.
+  assert.deepEqual(
+    await runCase({ ok: false, reason: "branch_failed" }, { forked: false, reason: "fork_failed" }),
+    {
+      outcome: { sent: false, reason: "branch_failed" },
+      forkCalls: 1,
+      sendCalls: 0,
+    },
+  );
+
+  // 4. branch_failed + fork entry_not_found -> MUST NOT send duplicate prompt.
+  assert.deepEqual(
+    await runCase({ ok: false, reason: "branch_failed" }, { forked: false, reason: "entry_not_found" }),
+    {
+      outcome: { sent: false, reason: "branch_failed" },
+      forkCalls: 1,
+      sendCalls: 0,
+    },
+  );
+
+  // 5. branch_failed + fork succeeds -> sends once.
+  assert.deepEqual(
+    await runCase({ ok: false, reason: "branch_failed" }, { forked: true }),
+    {
+      outcome: { sent: true },
+      forkCalls: 1,
+      sendCalls: 1,
+    },
+  );
+
+  // 6. cancelled / busy -> aborts cleanly without sending.
+  assert.deepEqual(await runCase({ ok: false, reason: "cancelled" }), {
+    outcome: { sent: false, reason: "cancelled" },
+    forkCalls: 0,
+    sendCalls: 0,
+  });
+  assert.deepEqual(await runCase({ ok: false, reason: "busy" }), {
+    outcome: { sent: false, reason: "busy" },
+    forkCalls: 0,
+    sendCalls: 0,
+  });
+  // 7. branch_failed with resyncNeeded -> does NOT fork over desynced file.
+  assert.deepEqual(
+    await runCase({ ok: false, reason: "branch_failed", resyncNeeded: true }, { forked: true }),
+    {
+      outcome: { sent: false, reason: "branch_failed", resyncNeeded: true },
+      forkCalls: 0,
+      sendCalls: 0,
+    },
+  );
+});
+
+test("resolveActiveBranchEntryId matches real compacted get_entries (content stripped by bridge) via timestamp and ordinal", () => {
+  // Exact shape produced by compactHistoryEntry in src/shared/agent-stop.ts
+  const compacted = [
+    { id: "3b4ae5fb", parentId: null, type: "message", timestamp: "2026-12-25T09:38:42.187Z", message: { role: "user", timestamp: 1798191522187 } },
+    { id: "1e926b8d", parentId: "3b4ae5fb", type: "message", timestamp: "2026-12-25T09:38:42.640Z", message: { role: "assistant", timestamp: 1798191522187 } },
+    { id: "c77e3b40", parentId: "1e926b8d", type: "message", timestamp: "2026-12-25T09:38:42.641Z", message: { role: "toolResult", timestamp: 1798191522640, toolCallId: "tc-1" } },
+    { id: "ff529e1d", parentId: "c77e3b40", type: "message", timestamp: "2026-12-25T09:38:45.243Z", message: { role: "assistant", timestamp: 1798191522641 } },
+    { id: "8cb5747d", parentId: "ff529e1d", type: "message", timestamp: "2026-12-25T09:38:45.244Z", message: { role: "toolResult", timestamp: 1798191525244, toolCallId: "tc-2" } },
+    { id: "060427ca", parentId: "8cb5747d", type: "message", timestamp: "2026-12-25T09:38:45.244Z", message: { role: "assistant", timestamp: 1798191525244 } },
+  ];
+  const messages = [
+    { id: "u-live", role: "user" as const, text: "Diag turn", thinking: "", toolCalls: [], timestamp: 1798191522187 },
+    { id: "a1-live", role: "assistant" as const, text: "", thinking: "Step 1", toolCalls: [{ id: "tc-1", name: "read", args: "{}", status: "success" as const }], timestamp: 1798191522187 },
+    { id: "a2-live", role: "assistant" as const, text: "", thinking: "", toolCalls: [{ id: "tc-2", name: "bash", args: "{}", status: "success" as const }], timestamp: 1798191522641 },
+    { id: "af-live", role: "assistant" as const, text: "Final answer", thinking: "", toolCalls: [], timestamp: 1798191525244 },
+  ];
+  assert.equal(resolveActiveBranchEntryId(compacted, "060427ca", messages, "u-live"), "3b4ae5fb");
+  assert.equal(resolveActiveBranchEntryId(compacted, "060427ca", messages, "a1-live"), "1e926b8d");
+  assert.equal(resolveActiveBranchEntryId(compacted, "060427ca", messages, "a2-live"), "ff529e1d");
+  assert.equal(resolveActiveBranchEntryId(compacted, "060427ca", messages, "af-live"), "060427ca");
+
+  // Also works when an assistant entry's timestamp omits/differs from live message timestamp (ordinal fallback).
+  const shiftedMessages = messages.map((m, idx) => (idx === 3 ? { ...m, timestamp: 1798191999999 } : m));
+  assert.equal(resolveActiveBranchEntryId(compacted, "060427ca", shiftedMessages, "af-live"), "060427ca");
 });

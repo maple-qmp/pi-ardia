@@ -194,6 +194,7 @@ export interface BranchInSessionResult {
   sessionId?: string;
   branchEntryId: string;
   parentId: string | null;
+  previousLeafId?: string | null;
   text?: string;
 }
 

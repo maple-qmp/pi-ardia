@@ -188,6 +188,25 @@ function isAllowedWsOrigin(
   return false;
 }
 
+const ALLOWED_SESSION_ERROR_MESSAGES = new Set([
+  "invalid session path",
+  "session path outside allowed directory",
+  "session not found",
+  "invalid session file",
+  "invalid entry id",
+  "entry not found",
+  "SESSION_TAIL_CHANGED",
+  "empty session name",
+]);
+
+function sanitizeSessionError(err: unknown, prefix: string): string {
+  const raw = err instanceof Error ? err.message : "";
+  if (ALLOWED_SESSION_ERROR_MESSAGES.has(raw)) {
+    return `${prefix}: ${raw}`;
+  }
+  return prefix;
+}
+
 function isWithinRoot(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -672,6 +691,7 @@ export async function startBridge(
             };
           })(),
           args,
+          sessionDir,
           ...(options.startupInfoDir ? { startupInfoDir: options.startupInfoDir } : {}),
         },
       );
@@ -776,7 +796,7 @@ export async function startBridge(
           } catch (err) {
             respond(req.id ?? "", {
               ok: false,
-              error: `session summary unavailable: ${err instanceof Error ? err.message : String(err)}`,
+              error: sanitizeSessionError(err, "session summary unavailable"),
             });
           }
           return;
@@ -825,7 +845,7 @@ export async function startBridge(
           } catch (err) {
             respond(req.id ?? "", {
               ok: false,
-              error: `branch failed: ${err instanceof Error ? err.message : String(err)}`,
+              error: sanitizeSessionError(err, "branch failed"),
             });
           }
           return;
@@ -842,7 +862,7 @@ export async function startBridge(
           } catch (err) {
             respond(req.id ?? "", {
               ok: false,
-              error: `fork failed: ${err instanceof Error ? err.message : String(err)}`,
+              error: sanitizeSessionError(err, "fork failed"),
             });
           }
           return;

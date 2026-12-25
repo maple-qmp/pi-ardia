@@ -288,6 +288,23 @@ test(
     assert.ok(missErr.includes("session not found"));
     assert.equal(missErr.includes(sessionDir), false, "error must not leak host path");
 
+    // Directory disguised as .jsonl must be rejected with sanitized error (no EISDIR / host path).
+    const fakeDirJsonl = join(sessionDir, "dir.jsonl");
+    mkdirSync(fakeDirJsonl, { recursive: true });
+    for (const req of [
+      { id: "r-dir-branch", type: "branchInSession", path: fakeDirJsonl, entryId: "u1", position: "before" },
+      { id: "r-dir-fork", type: "forkSessionFromEntry", path: fakeDirJsonl, entryId: "a1", position: "at" },
+      { id: "r-dir-sum", type: "getSessionSummary", path: fakeDirJsonl },
+    ]) {
+      ws.send(JSON.stringify({ channel: "ide", payload: req }));
+      const resp = await waitFor((f) => f.channel === "ide" && f.payload.id === req.id);
+      assert.equal(resp.payload.ok, false);
+      const errText = String(resp.payload.error ?? "");
+      assert.ok(errText.includes("invalid session file"), `expected sanitized error for ${req.type}, got: ${errText}`);
+      assert.equal(errText.includes("EISDIR"), false);
+      assert.equal(errText.includes(dir), false);
+    }
+
     ws.send(
       JSON.stringify({
         channel: "rpc",

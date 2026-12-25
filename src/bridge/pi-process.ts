@@ -14,6 +14,7 @@ export interface PiProcessOptions {
   cwd?: string;
   args?: string[];
   startupInfoDir?: string;
+  sessionDir?: string;
 }
 
 export type PiExitKind = "spawn" | "config";
@@ -243,7 +244,12 @@ export class PiProcess {
       this.historySession
     ) {
       const { path, id } = this.historySession;
-      const prefix = sessionHistoryPrefix(path, id);
+      let prefix;
+      try {
+        prefix = sessionHistoryPrefix(path, id, this.opts.sessionDir);
+      } catch {
+        prefix = undefined;
+      }
       if (prefix) {
         this.historyPrefixes.set(obj.id, prefix.entries);
         obj = { ...obj, since: prefix.since };

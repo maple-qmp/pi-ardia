@@ -18,7 +18,7 @@ type MessageListModule = {
     hideThinkingBlock: boolean;
     composerUnlocked?: boolean;
     isStreaming?: boolean;
-    onEditMessage?: (messageId: string, nextText: string) => void;
+    onEditFromHere?: (messageId: string) => void;
     onRetryMessage?: (assistantMessageId: string) => void;
   }>;
 };
@@ -152,7 +152,7 @@ test("MessageList renders AI Elements Radix native structure while preserving co
       hideThinkingBlock: false,
       composerUnlocked: true,
       isStreaming: false,
-      onEditMessage: () => {},
+      onEditFromHere: () => {},
       onRetryMessage: () => {},
     }),
   );
@@ -180,7 +180,7 @@ test("MessageList renders AI Elements Radix native structure while preserving co
   const bubbleIdx = html.indexOf("USER_BUBBLE_TEXT");
   const userFooterIdx = html.indexOf('data-slot="message-footer"', bubbleIdx);
   const copyIdx = html.indexOf('aria-label="复制消息"', userFooterIdx);
-  const editIdx = html.indexOf('aria-label="编辑"', userFooterIdx);
+  const editIdx = html.indexOf('aria-label="从此处编辑"', userFooterIdx);
   assert.ok(bubbleIdx >= 0 && userFooterIdx > bubbleIdx);
   assert.ok(copyIdx > userFooterIdx && editIdx > userFooterIdx);
 
@@ -211,7 +211,7 @@ test("MessageList renders AI Elements Radix native structure while preserving co
       hideThinkingBlock: true,
       composerUnlocked: true,
       isStreaming: false,
-      onEditMessage: () => {},
+      onEditFromHere: () => {},
       onRetryMessage: () => {},
     }),
   );

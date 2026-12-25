@@ -15,7 +15,7 @@ import { usePageContext } from "./hooks/usePageContext.ts";
 import { useTheme } from "./hooks/useTheme.ts";
 import { BridgeClient, type BridgeSnapshot } from "./lib/bridge-client.ts";
 import { detectInitialLocale, normalizeLocale, t } from "./lib/i18n.ts";
-import { findPrecedingUserMessage } from "./lib/message-actions.ts";
+import { executeRetryTurn, findPrecedingUserMessage } from "./lib/message-actions.ts";
 import type { FrontendQuickCommandId } from "./lib/slash-commands.ts";
 
 const LOCALE_STORAGE_KEY = "pi_ardia_locale";
@@ -120,29 +120,6 @@ export function App() {
     [client, pageContext, sharePage],
   );
 
-  const handleEditMessage = useCallback(
-    async (messageId: string, nextText: string) => {
-      const trimmed = nextText.trim();
-      if (!trimmed) return;
-      setInlineNotice(null);
-      const res = await client.forkBeforeUserMessage(messageId);
-      if (res.forked) {
-        const built = contextEngineRef.current!.buildPrompt(trimmed, pageContext, {
-          includePage: sharePage,
-          browserName: "Ardia",
-        });
-        await client.sendPrompt(built.message, trimmed, { onCommit: built.commit });
-        return;
-      }
-      if (res.reason !== "cancelled") {
-        draftSeqRef.current += 1;
-        setDraftRequest({ id: draftSeqRef.current, text: trimmed });
-        setInlineNotice(t(locale, "editFallbackNotice"));
-      }
-    },
-    [client, locale, pageContext, sharePage],
-  );
-
   const handleEditFromHere = useCallback(
     async (messageId: string) => {
       const target = snapshot.chat.messages.find((m) => m.id === messageId);
@@ -158,6 +135,10 @@ export function App() {
         return;
       }
       if (res.reason !== "cancelled" && res.reason !== "busy") {
+        if (res.resyncNeeded) {
+          setInlineNotice(t(locale, "branchRollbackDesyncNotice"));
+          return;
+        }
         const fallback = (target?.text ?? "").trim();
         if (fallback) {
           draftSeqRef.current += 1;
@@ -196,19 +177,27 @@ export function App() {
       );
       if (!userMsg) return;
       setInlineNotice(null);
-      const inSession = await client.editFromHere(userMsg.id);
-      if (inSession.reason === "cancelled" || inSession.reason === "busy") return;
-      if (!inSession.ok && inSession.reason === "branch_failed") {
-        const res = await client.forkBeforeUserMessage(userMsg.id);
-        if (res.reason === "cancelled" || res.reason === "busy") return;
-      }
-      const built = contextEngineRef.current!.buildPrompt(userMsg.text, pageContext, {
-        includePage: sharePage,
-        browserName: "Ardia",
+      const outcome = await executeRetryTurn({
+        userMessageId: userMsg.id,
+        editFromHere: (id) => client.editFromHere(id),
+        forkBeforeUserMessage: (id) => client.forkBeforeUserMessage(id),
+        sendPrompt: async () => {
+          const built = contextEngineRef.current!.buildPrompt(userMsg.text, pageContext, {
+            includePage: sharePage,
+            browserName: "Ardia",
+          });
+          await client.sendPrompt(built.message, userMsg.text, { onCommit: built.commit });
+        },
       });
-      await client.sendPrompt(built.message, userMsg.text, { onCommit: built.commit });
+      if (!outcome.sent && outcome.reason === "branch_failed") {
+        setInlineNotice(
+          outcome.resyncNeeded
+            ? t(locale, "branchRollbackDesyncNotice")
+            : t(locale, "retryBranchFailedNotice"),
+        );
+      }
     },
-    [client, pageContext, sharePage, snapshot.chat.messages],
+    [client, locale, pageContext, sharePage, snapshot.chat.messages],
   );
 
   const handleRespondExtensionUi = useCallback(
@@ -342,7 +331,6 @@ export function App() {
           composerUnlocked={snapshot.composerUnlocked}
           isStreaming={snapshot.chat.isStreaming}
           pendingInteraction={snapshot.chat.pendingInteraction}
-          onEditMessage={handleEditMessage}
           onEditFromHere={handleEditFromHere}
           onNewSessionFromMessage={handleNewSessionFromMessage}
           onRetryMessage={handleRetryMessage}
