@@ -168,10 +168,18 @@ test("resolveComposerKeyAction handles slash navigation, Enter/Tab completion, E
     resolveComposerKeyAction({ ...baseEvt, key: "Tab" }, baseState),
     { type: "applySlash", index: 1 },
   );
-  // Exact builtin command submits directly on Enter.
+  // Exact builtin command submits directly on Enter when no session refs are attached.
   assert.deepEqual(
     resolveComposerKeyAction({ ...baseEvt, key: "Enter" }, { ...baseState, value: "/new" }),
     { type: "sendSlash", index: 1 },
+  );
+  // With session refs attached, Enter completes instead of bypassing the quick command handler.
+  assert.deepEqual(
+    resolveComposerKeyAction(
+      { ...baseEvt, key: "Enter" },
+      { ...baseState, value: "/new", hasSessionRefs: true },
+    ),
+    { type: "applySlash", index: 1 },
   );
   // IME composition suppresses menu keys.
   assert.deepEqual(

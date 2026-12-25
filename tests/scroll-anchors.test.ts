@@ -118,6 +118,16 @@ test("findActiveScrollAnchorId and computeAnchorRailPositions compute bounded po
   const dense = computeAnchorRailPositions(20, 200, { padding: 12, maxGap: 36 });
   assert.equal(dense.length, 20);
   assert.ok(dense[0]! >= 0 && dense[0]! < dense.at(-1)! && dense.at(-1)! <= 1);
+
+  // Extremely short containers (< 2 * padding) must stay clamped within [0, 1].
+  const tinyMulti = computeAnchorRailPositions(3, 10, { padding: 12, maxGap: 36 });
+  assert.equal(tinyMulti.length, 3);
+  for (const pos of tinyMulti) {
+    assert.ok(pos >= 0 && pos <= 1, `expected clamped position in [0, 1], got ${pos}`);
+  }
+  const tinySingle = computeAnchorRailPositions(1, 4, { padding: 12, maxGap: 36 });
+  assert.equal(tinySingle.length, 1);
+  assert.ok(tinySingle[0]! >= 0 && tinySingle[0]! <= 1);
 });
 
 test("isNearBottom and shouldDetachAutoScroll detect deliberate upward scrolling", () => {

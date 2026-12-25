@@ -504,6 +504,13 @@ function cutMessagesToFit(rendered: string[], indexes: number[], room: number): 
   });
 }
 
+interface SummaryNode {
+  id?: string;
+  parentId?: string;
+  label?: "User:" | "Assistant:";
+  text?: string;
+}
+
 /**
  * Read a referenced session JSONL strictly within `allowedRoot` and return a
  * bounded active-branch transcript containing only user prompts and final
@@ -515,6 +522,9 @@ export function readSessionSummary(
   options?: { maxChars?: number; maxMessages?: number },
 ): SessionReferenceSummary {
   const safePath = assertSessionPathWithinRoot(targetPath, allowedRoot);
+  if (!existsSync(safePath)) {
+    throw new Error("session not found");
+  }
   const maxChars = clampSummaryOption(
     options?.maxChars,
     DEFAULT_SESSION_SUMMARY_MAX_CHARS,
@@ -531,81 +541,116 @@ export function readSessionSummary(
   let sessionId: string | undefined;
   let cwd: string | undefined;
   let sessionName: string | undefined;
-  let firstMessage: string | undefined;
   let updatedAt: number | undefined;
   let leafId: string | undefined;
 
-  const entriesById = new Map<string, Record<string, unknown>>();
-  const orderedEntries: Record<string, unknown>[] = [];
+  const nodesById = new Map<string, SummaryNode>();
+  const orderedMessages: Array<{ label: "User:" | "Assistant:"; text: string }> = [];
 
   try {
     const st = statSync(safePath);
     updatedAt = st.mtimeMs;
-  } catch {
-    // Ignore stat errors; rely on JSONL timestamps if available.
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error("session not found");
+    }
+    // Ignore other stat errors; rely on JSONL timestamps if available.
   }
 
-  scanSessionLines(safePath, (line) => {
-    const entry = parseSessionLine(line);
-    if (!entry) return;
-    if (entry.type === "session") {
-      sessionId = typeof entry.id === "string" ? entry.id : sessionId;
-      cwd = typeof entry.cwd === "string" ? entry.cwd : cwd;
-      return;
+  try {
+    scanSessionLines(safePath, (line) => {
+      const entry = parseSessionLine(line);
+      if (!entry) return;
+      if (entry.type === "session") {
+        sessionId = typeof entry.id === "string" ? entry.id : sessionId;
+        cwd = typeof entry.cwd === "string" ? entry.cwd : cwd;
+        return;
+      }
+      if (entry.type === "session_info" && typeof entry.name === "string" && entry.name.trim()) {
+        sessionName = entry.name.trim();
+      }
+      if (typeof entry.timestamp === "string") {
+        const ts = Date.parse(entry.timestamp);
+        if (Number.isFinite(ts)) updatedAt = Math.max(updatedAt ?? 0, ts);
+      }
+
+      const id = typeof entry.id === "string" && entry.id.length > 0 ? entry.id : undefined;
+      const parentId =
+        typeof entry.parentId === "string" && entry.parentId.length > 0
+          ? entry.parentId
+          : undefined;
+
+      let label: "User:" | "Assistant:" | undefined;
+      let text: string | undefined;
+      if (entry.type === "message") {
+        const msg = entry.message as
+          | { role?: string; content?: unknown; stopReason?: string }
+          | undefined;
+        if (msg && typeof msg === "object") {
+          if (msg.role === "user") {
+            const extracted = extractSummaryText(msg.content, true);
+            if (extracted) {
+              label = "User:";
+              text = extracted;
+            }
+          } else if (msg.role === "assistant" && msg.stopReason !== "toolUse") {
+            const extracted = extractSummaryText(msg.content, false);
+            if (extracted) {
+              label = "Assistant:";
+              text = extracted;
+            }
+          }
+        }
+      }
+
+      if (label && text) {
+        orderedMessages.push({ label, text });
+      }
+
+      if (id) {
+        const node: SummaryNode = {
+          id,
+          ...(parentId ? { parentId } : {}),
+          ...(label && text ? { label, text } : {}),
+        };
+        nodesById.set(id, node);
+        if (entry.type === "message" || (parentId !== undefined && nodesById.has(parentId))) {
+          leafId = id;
+        }
+      }
+    });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error("session not found");
     }
-    if (entry.type === "session_info" && typeof entry.name === "string" && entry.name.trim()) {
-      sessionName = entry.name.trim();
-    }
-    if (typeof entry.timestamp === "string") {
-      const ts = Date.parse(entry.timestamp);
-      if (Number.isFinite(ts)) updatedAt = Math.max(updatedAt ?? 0, ts);
-    }
-    if (typeof entry.id === "string" && entry.id.length > 0) {
-      entriesById.set(entry.id, entry);
-      leafId = entry.id;
-    }
-    orderedEntries.push(entry);
-  });
+    throw err;
+  }
 
   // Walk parentId chain backwards from leafId so abandoned branches stay excluded.
-  const newestChain: Record<string, unknown>[] = [];
-  if (leafId && entriesById.has(leafId)) {
+  let quoted: Array<{ label: "User:" | "Assistant:"; text: string }> = [];
+  if (leafId && nodesById.has(leafId)) {
+    const newestChain: Array<{ label: "User:" | "Assistant:"; text: string }> = [];
     const seen = new Set<string>();
-    let cursor: Record<string, unknown> | undefined = entriesById.get(leafId);
+    let cursor: SummaryNode | undefined = nodesById.get(leafId);
     while (cursor) {
-      const id = typeof cursor.id === "string" ? cursor.id : "";
-      if (id && seen.has(id)) break;
-      if (id) seen.add(id);
-      newestChain.push(cursor);
-      const parentId = typeof cursor.parentId === "string" ? cursor.parentId : "";
-      cursor = parentId ? entriesById.get(parentId) : undefined;
+      if (cursor.id) {
+        if (seen.has(cursor.id)) break;
+        seen.add(cursor.id);
+      }
+      if (cursor.label && cursor.text) {
+        newestChain.push({ label: cursor.label, text: cursor.text });
+      }
+      cursor = cursor.parentId ? nodesById.get(cursor.parentId) : undefined;
     }
-  } else {
-    for (let i = orderedEntries.length - 1; i >= 0; i -= 1) {
-      newestChain.push(orderedEntries[i]!);
-    }
+    quoted = newestChain.reverse();
   }
 
-  const quoted: Array<{ label: "User:" | "Assistant:"; text: string }> = [];
-  for (let i = newestChain.length - 1; i >= 0; i -= 1) {
-    const entry = newestChain[i]!;
-    if (entry.type !== "message") continue;
-    const msg = entry.message as
-      | { role?: string; content?: unknown; stopReason?: string }
-      | undefined;
-    if (!msg || typeof msg !== "object") continue;
-    if (msg.role === "user") {
-      const text = extractSummaryText(msg.content, true);
-      if (text) {
-        if (!firstMessage) firstMessage = text;
-        quoted.push({ label: "User:", text });
-      }
-    } else if (msg.role === "assistant") {
-      if (msg.stopReason === "toolUse") continue;
-      const text = extractSummaryText(msg.content, false);
-      if (text) quoted.push({ label: "Assistant:", text });
-    }
+  // Fall back to orderedMessages for legacy files where messages lack id/parentId.
+  if (quoted.length === 0 && orderedMessages.length > 0) {
+    quoted = orderedMessages;
   }
+
+  const firstMessage = quoted.find((m) => m.label === "User:")?.text;
 
   const title =
     sessionName ||

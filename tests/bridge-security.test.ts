@@ -272,6 +272,15 @@ test(
     assert.equal(data.messageCount, 2);
     assert.ok(data.summary?.includes("Here is the summary."));
 
+    // Missing in-root file returns sanitized error without leaking absolute path.
+    const missingInRoot = join(sessionDir, "does-not-exist.jsonl");
+    ws.send(JSON.stringify({ channel: "ide", payload: { id: "r-miss", type: "getSessionSummary", path: missingInRoot } }));
+    const missResp = await waitFor((f) => f.channel === "ide" && f.payload.id === "r-miss");
+    assert.equal(missResp.payload.ok, false);
+    const missErr = String(missResp.payload.error ?? "");
+    assert.ok(missErr.includes("session not found"));
+    assert.equal(missErr.includes(sessionDir), false, "error must not leak host path");
+
     ws.send(
       JSON.stringify({
         channel: "rpc",

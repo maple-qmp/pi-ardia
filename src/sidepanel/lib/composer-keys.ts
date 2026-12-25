@@ -38,6 +38,7 @@ export interface ComposerKeyState {
   now: number;
   lastCompositionEndAt: number;
   isStreaming: boolean;
+  hasSessionRefs?: boolean;
   slash: ComposerKeyMenuState<SlashCommandDescriptor>;
   hash: ComposerKeyMenuState;
   value: string;
@@ -86,7 +87,9 @@ export function resolveComposerKeyAction(
         return { type: "applySlash", index };
       }
       if (enterKey) {
-        return !state.isStreaming && isExactBuiltinSlashCommand(state.value, selected)
+        return !state.isStreaming &&
+          !state.hasSessionRefs &&
+          isExactBuiltinSlashCommand(state.value, selected)
           ? { type: "sendSlash", index }
           : { type: "applySlash", index };
       }

@@ -26,8 +26,11 @@ import { resolveComposerKeyAction, showCompletionMenu } from "../lib/composer-ke
 import { formatRelativeTime, t, translateThinkingLevel, type I18nKey } from "../lib/i18n.ts";
 import {
   MAX_SESSION_REFERENCES,
+  canSubmitWithSessionRefs,
+  clampMenuIndex,
   extractHashQuery,
   filterReferenceSessions,
+  isCurrentSummaryFetch,
   removeHashToken,
   resolveSessionDisplayTitle,
 } from "../lib/session-references.ts";
@@ -137,6 +140,7 @@ export function Composer({
   const [hashIndex, setHashIndex] = useState(0);
   const [hashDismissedFor, setHashDismissedFor] = useState<string | null>(null);
   const [selectedSessionRefs, setSelectedSessionRefs] = useState<SelectedSessionRef[]>([]);
+  const [composerNotice, setComposerNotice] = useState<string | null>(null);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const [faviconFailed, setFaviconFailed] = useState(false);
@@ -156,6 +160,7 @@ export function Composer({
       setSelectedSessionRefs([]);
       pendingSummariesRef.current.clear();
       setHashDismissedFor(null);
+      setComposerNotice(null);
     }
   }, [sessionKey]);
 
@@ -211,13 +216,15 @@ export function Composer({
     setSlashIndex(0);
   }, [slashMatch?.query]);
 
+  const activeSlashIndex = clampMenuIndex(slashIndex, filteredSlashCommands.length);
+
   useEffect(() => {
     if (!slashMenuOpen) return;
     const active = slashMenuRef.current?.querySelector<HTMLElement>(
-      `[data-slash-index="${slashIndex}"]`,
+      `[data-slash-index="${activeSlashIndex}"]`,
     );
     active?.scrollIntoView({ block: "nearest" });
-  }, [slashIndex, slashMenuOpen]);
+  }, [activeSlashIndex, slashMenuOpen]);
 
   const hashMatch = useMemo(() => {
     if (!composerUnlocked || slashMenuOpen) return null;
@@ -243,13 +250,15 @@ export function Composer({
     setHashIndex(0);
   }, [hashMatch?.query]);
 
+  const activeHashIndex = clampMenuIndex(hashIndex, filteredRefSessions.length);
+
   useEffect(() => {
     if (!hashMenuOpen) return;
     const active = hashMenuRef.current?.querySelector<HTMLElement>(
-      `[data-hash-index="${hashIndex}"]`,
+      `[data-hash-index="${activeHashIndex}"]`,
     );
     active?.scrollIntoView({ block: "nearest" });
-  }, [hashIndex, hashMenuOpen]);
+  }, [activeHashIndex, hashMenuOpen]);
 
   const selectionText = useMemo(() => {
     if (!pageContext?.ranges?.length) return "";
@@ -267,11 +276,14 @@ export function Composer({
     );
   }, [availableModels, modelQuery]);
 
-  const canSend =
-    composerUnlocked &&
-    !isStreaming &&
-    (draft.trim().length > 0 || selectedSessionRefs.length > 0);
+  const canSend = canSubmitWithSessionRefs({
+    composerUnlocked,
+    isStreaming,
+    draft,
+    refs: selectedSessionRefs,
+  });
   const inputDisabled = !composerUnlocked;
+  const displayedNotice = composerNotice ?? inlineNotice;
 
   const placeholder =
     phase === "stopped"
@@ -288,30 +300,40 @@ export function Composer({
     if (!composerUnlocked || isStreaming || submittingRef.current) return;
     if (!trimmed && refsSnapshot.length === 0) return;
 
-    const submitSessionKey = prevSessionKeyRef.current;
+    if (refsSnapshot.some((ref) => ref.status === "error")) {
+      setComposerNotice(t(locale, "sessionRefSendBlockedNotice"));
+      return;
+    }
 
-    setDraft("");
-    setCaretPos(0);
-    setSlashDismissedFor(null);
-    setHashDismissedFor(null);
+    const submitSessionKey = prevSessionKeyRef.current;
 
     if (trimmed && refsSnapshot.length === 0) {
       const quick = matchFrontendQuickCommand(trimmed, availableCommands);
       if (quick && onExecuteQuickCommand) {
+        setDraft("");
+        setCaretPos(0);
+        setSlashDismissedFor(null);
+        setHashDismissedFor(null);
+        setComposerNotice(null);
         void onExecuteQuickCommand(quick);
         return;
       }
     }
 
-    setSelectedSessionRefs([]);
-    const hasPendingSummary = refsSnapshot.some(
-      (ref) => !ref.summary && pendingSummariesRef.current.has(ref.path),
-    );
-    if (hasPendingSummary) {
-      submittingRef.current = true;
+    if (refsSnapshot.length === 0) {
+      setDraft("");
+      setCaretPos(0);
+      setSlashDismissedFor(null);
+      setHashDismissedFor(null);
+      setComposerNotice(null);
+      onSend(trimmed, undefined);
+      return;
     }
 
+    submittingRef.current = true;
     const resolvedSummaries: SessionReferenceSummary[] = [];
+    const failedPaths = new Set<string>();
+    let firstFailedTitle = "";
     try {
       for (const ref of refsSnapshot) {
         if (ref.summary) {
@@ -320,10 +342,27 @@ export function Composer({
           continue;
         }
         const inflight = pendingSummariesRef.current.get(ref.path);
-        if (inflight) {
-          const fetched = await inflight.catch(() => null);
+        if (!inflight) {
+          failedPaths.add(ref.path);
+          if (!firstFailedTitle) firstFailedTitle = ref.title;
+          continue;
+        }
+        const fetched = await inflight.catch(() => null);
+        if (
+          isCurrentSummaryFetch({
+            activePromise: pendingSummariesRef.current.get(ref.path),
+            expectedPromise: inflight,
+            activeSessionKey: prevSessionKeyRef.current,
+            fetchSessionKey: submitSessionKey,
+          })
+        ) {
           pendingSummariesRef.current.delete(ref.path);
-          if (fetched) resolvedSummaries.push(fetched);
+        }
+        if (fetched) {
+          resolvedSummaries.push(fetched);
+        } else {
+          failedPaths.add(ref.path);
+          if (!firstFailedTitle) firstFailedTitle = ref.title;
         }
       }
     } finally {
@@ -334,9 +373,28 @@ export function Composer({
       return;
     }
 
+    if (failedPaths.size > 0) {
+      setSelectedSessionRefs((prev) =>
+        prev.map((item) =>
+          failedPaths.has(item.path) ? { ...item, status: "error" } : item,
+        ),
+      );
+      setComposerNotice(
+        t(locale, "sessionRefLoadFailedSendNotice", { title: firstFailedTitle }),
+      );
+      return;
+    }
+
+    setDraft("");
+    setCaretPos(0);
+    setSlashDismissedFor(null);
+    setHashDismissedFor(null);
+    setComposerNotice(null);
+    setSelectedSessionRefs([]);
+
     const visibleText =
       trimmed || refsSnapshot.map((ref) => `#${ref.title}`).join(" ");
-    onSend(visibleText, resolvedSummaries.length > 0 ? resolvedSummaries : undefined);
+    onSend(visibleText, resolvedSummaries);
   };
 
   const handleSubmit = () => {
@@ -347,7 +405,13 @@ export function Composer({
   const applySelectedHash = (index: number) => {
     const session = filteredRefSessions[index];
     if (!session || !hashMatch) return;
-    if (selectedSessionRefs.length >= MAX_SESSION_REFERENCES) return;
+    if (selectedSessionRefs.length >= MAX_SESSION_REFERENCES) {
+      setComposerNotice(
+        t(locale, "sessionRefLimitNotice", { n: MAX_SESSION_REFERENCES }),
+      );
+      setHashDismissedFor(draft);
+      return;
+    }
     if (selectedSessionRefs.some((ref) => ref.path === session.path)) return;
 
     const nextDraft = removeHashToken(draft, hashMatch);
@@ -355,6 +419,7 @@ export function Composer({
     setDraft(nextDraft);
     setCaretPos(nextCaret);
     setHashDismissedFor(null);
+    setComposerNotice(null);
 
     const title = resolveSessionDisplayTitle(session, t(locale, "untitledSession"));
     const nextRef: SelectedSessionRef = {
@@ -366,10 +431,21 @@ export function Composer({
     setSelectedSessionRefs((prev) => [...prev, nextRef]);
 
     if (onFetchSessionSummary) {
+      const fetchSessionKey = prevSessionKeyRef.current;
       const promise = onFetchSessionSummary(session.path);
       pendingSummariesRef.current.set(session.path, promise);
       void promise
         .then((summary) => {
+          if (
+            !isCurrentSummaryFetch({
+              activePromise: pendingSummariesRef.current.get(session.path),
+              expectedPromise: promise,
+              activeSessionKey: prevSessionKeyRef.current,
+              fetchSessionKey,
+            })
+          ) {
+            return;
+          }
           pendingSummariesRef.current.delete(session.path);
           setSelectedSessionRefs((prev) =>
             prev.map((item) =>
@@ -382,6 +458,16 @@ export function Composer({
           );
         })
         .catch(() => {
+          if (
+            !isCurrentSummaryFetch({
+              activePromise: pendingSummariesRef.current.get(session.path),
+              expectedPromise: promise,
+              activeSessionKey: prevSessionKeyRef.current,
+              fetchSessionKey,
+            })
+          ) {
+            return;
+          }
           pendingSummariesRef.current.delete(session.path);
           setSelectedSessionRefs((prev) =>
             prev.map((item) =>
@@ -402,6 +488,7 @@ export function Composer({
   const removeSelectedRef = (sessionPath: string) => {
     pendingSummariesRef.current.delete(sessionPath);
     setSelectedSessionRefs((prev) => prev.filter((item) => item.path !== sessionPath));
+    setComposerNotice(null);
   };
 
   const applySelectedSlash = (index: number) => {
@@ -431,14 +518,15 @@ export function Composer({
         now: Date.now(),
         lastCompositionEndAt: lastCompositionEndRef.current,
         isStreaming,
+        hasSessionRefs: selectedSessionRefs.length > 0,
         slash: {
           open: slashMenuOpen,
-          index: Math.min(slashIndex, Math.max(0, filteredSlashCommands.length - 1)),
+          index: activeSlashIndex,
           items: filteredSlashCommands,
         },
         hash: {
           open: hashMenuOpen,
-          index: Math.min(hashIndex, Math.max(0, filteredRefSessions.length - 1)),
+          index: activeHashIndex,
           items: filteredRefSessions,
         },
         value: draft,
@@ -485,13 +573,16 @@ export function Composer({
 
   return (
     <div className="shrink-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-3 pt-1">
-      {inlineNotice && (
+      {displayedNotice && (
         <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
-          <span className="min-w-0 flex-1">{inlineNotice}</span>
-          {onDismissNotice && (
+          <span className="min-w-0 flex-1">{displayedNotice}</span>
+          {(composerNotice !== null || onDismissNotice) && (
             <button
               type="button"
-              onClick={onDismissNotice}
+              onClick={() => {
+                setComposerNotice(null);
+                if (composerNotice === null) onDismissNotice?.();
+              }}
               className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-amber-500/20 cursor-pointer"
               aria-label={t(locale, "dismiss")}
             >
@@ -528,7 +619,7 @@ export function Composer({
               </div>
             ) : (
               filteredSlashCommands.map((command, idx) => {
-                const selected = idx === slashIndex;
+                const selected = idx === activeSlashIndex;
                 return (
                   <button
                     key={`${command.source}:${command.name}`}
@@ -577,7 +668,7 @@ export function Composer({
               </div>
             ) : (
               filteredRefSessions.map((session, idx) => {
-                const selected = idx === hashIndex;
+                const selected = idx === activeHashIndex;
                 const title = resolveSessionDisplayTitle(
                   session,
                   t(locale, "untitledSession"),

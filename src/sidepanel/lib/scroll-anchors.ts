@@ -114,11 +114,15 @@ export function computeAnchorRailPositions(
   const height = Math.max(1, railHeight);
   const padding = opts.padding ?? 12;
   const maxGap = opts.maxGap ?? 36;
-  const usable = Math.max(0, height - padding * 2);
-  if (count === 1) return [padding / height];
+  const effectivePadding = Math.min(Math.max(0, padding), height / 2);
+  const usable = Math.max(0, height - effectivePadding * 2);
+  const clamp = (value: number) => Math.min(1, Math.max(0, value));
+  if (count === 1) return [clamp(effectivePadding / height)];
   const naturalGap = usable / (count - 1);
   const gap = Math.min(maxGap, naturalGap);
-  return Array.from({ length: count }, (_, idx) => (padding + idx * gap) / height);
+  return Array.from({ length: count }, (_, idx) =>
+    clamp((effectivePadding + idx * gap) / height),
+  );
 }
 
 export function isNearBottom(metrics: ScrollMetrics, threshold = 24): boolean {

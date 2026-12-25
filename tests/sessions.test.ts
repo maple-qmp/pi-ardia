@@ -333,4 +333,81 @@ test("readSessionSummary builds bounded active-branch transcript, skips tool noi
   assert.ok(bounded.summary.length <= 700, `expected bounded summary <= 700 chars, got ${bounded.summary.length}`);
   assert.match(bounded.summary, /omitted/);
   assert.ok(bounded.summary.includes("Answer 29:"), "recent end must be preserved");
+
+  // Orphan trailing session_info with id and no parentId must NOT wipe the transcript.
+  const renamedFile = join(root, "renamed-orphan.jsonl");
+  writeFileSync(
+    renamedFile,
+    [
+      JSON.stringify({ type: "session", id: "s-orphan", cwd: "/repo", timestamp: "2026-12-25T00:00:00.000Z" }),
+      JSON.stringify({
+        type: "message",
+        id: "u1",
+        timestamp: "2026-12-25T00:00:01.000Z",
+        message: { role: "user", content: "Keep this question" },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-25T00:00:02.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "Keep this answer" }] },
+      }),
+      JSON.stringify({
+        type: "session_info",
+        id: "si-orphan",
+        name: "Renamed Orphan",
+        timestamp: "2026-12-25T00:00:03.000Z",
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  const orphanSummary = readSessionSummary(renamedFile, root);
+  assert.equal(orphanSummary.title, "Renamed Orphan");
+  assert.equal(orphanSummary.messageCount, 2);
+  assert.ok(orphanSummary.summary.includes("Keep this question"));
+  assert.ok(orphanSummary.summary.includes("Keep this answer"));
+
+  // Legacy file whose messages lack id, followed by session_info with id.
+  const legacyFile = join(root, "legacy-no-id.jsonl");
+  writeFileSync(
+    legacyFile,
+    [
+      JSON.stringify({ type: "session", id: "s-legacy", cwd: "/repo", timestamp: "2026-12-25T00:00:00.000Z" }),
+      JSON.stringify({
+        type: "message",
+        timestamp: "2026-12-25T00:00:01.000Z",
+        message: { role: "user", content: "Legacy prompt" },
+      }),
+      JSON.stringify({
+        type: "message",
+        timestamp: "2026-12-25T00:00:02.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "Legacy reply" }] },
+      }),
+      JSON.stringify({
+        type: "session_info",
+        id: "si-legacy",
+        name: "Legacy Renamed",
+        timestamp: "2026-12-25T00:00:03.000Z",
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  const legacySummary = readSessionSummary(legacyFile, root);
+  assert.equal(legacySummary.title, "Legacy Renamed");
+  assert.equal(legacySummary.messageCount, 2);
+  assert.ok(legacySummary.summary.includes("Legacy prompt"));
+  assert.ok(legacySummary.summary.includes("Legacy reply"));
+
+  // Missing in-root file throws sanitized "session not found" without absolute path.
+  const missingFile = join(root, "missing.jsonl");
+  assert.throws(
+    () => readSessionSummary(missingFile, root),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, "session not found");
+      assert.equal(err.message.includes(root), false);
+      return true;
+    },
+  );
 });

@@ -14,8 +14,11 @@ import type {
 import type { ConnectionPhase, ModelDescriptor } from "../src/sidepanel/lib/bridge-client.ts";
 import { resolveComposerKeyAction } from "../src/sidepanel/lib/composer-keys.ts";
 import {
+  canSubmitWithSessionRefs,
+  clampMenuIndex,
   extractHashQuery,
   filterReferenceSessions,
+  isCurrentSummaryFetch,
   removeHashToken,
   resolveSessionDisplayTitle,
 } from "../src/sidepanel/lib/session-references.ts";
@@ -183,4 +186,88 @@ test("Composer renders # session reference menu and removable chip in block-star
   assert.ok(html.includes('role="listbox"'));
   assert.ok(html.includes("Previous Auth Discussion"));
   assert.equal(html.includes("Current Session"), false, "current session must be excluded");
+});
+
+test("summary fetch guards, error-ref send gating, and menu index clamping work accurately", () => {
+  const p1 = Promise.resolve(null);
+  const p2 = Promise.resolve(null);
+  assert.equal(
+    isCurrentSummaryFetch({
+      activePromise: p2,
+      expectedPromise: p1,
+      activeSessionKey: "sess-b",
+      fetchSessionKey: "sess-a",
+    }),
+    false,
+  );
+  assert.equal(
+    isCurrentSummaryFetch({
+      activePromise: p2,
+      expectedPromise: p1,
+      activeSessionKey: "sess-a",
+      fetchSessionKey: "sess-a",
+    }),
+    false,
+  );
+  assert.equal(
+    isCurrentSummaryFetch({
+      activePromise: p1,
+      expectedPromise: p1,
+      activeSessionKey: "sess-b",
+      fetchSessionKey: "sess-a",
+    }),
+    false,
+  );
+  assert.equal(
+    isCurrentSummaryFetch({
+      activePromise: p1,
+      expectedPromise: p1,
+      activeSessionKey: "sess-a",
+      fetchSessionKey: "sess-a",
+    }),
+    true,
+  );
+
+  // Error-only session ref blocks bare send; ready/loading refs allow send.
+  assert.equal(
+    canSubmitWithSessionRefs({
+      composerUnlocked: true,
+      isStreaming: false,
+      draft: "",
+      refs: [{ status: "error" }],
+    }),
+    false,
+  );
+  assert.equal(
+    canSubmitWithSessionRefs({
+      composerUnlocked: true,
+      isStreaming: false,
+      draft: "hello",
+      refs: [{ status: "error" }],
+    }),
+    false,
+  );
+  assert.equal(
+    canSubmitWithSessionRefs({
+      composerUnlocked: true,
+      isStreaming: false,
+      draft: "",
+      refs: [{ status: "ready" }],
+    }),
+    true,
+  );
+  assert.equal(
+    canSubmitWithSessionRefs({
+      composerUnlocked: true,
+      isStreaming: false,
+      draft: "",
+      refs: [{ status: "loading" }],
+    }),
+    true,
+  );
+
+  assert.equal(clampMenuIndex(5, 0), 0);
+  assert.equal(clampMenuIndex(-2, 4), 0);
+  assert.equal(clampMenuIndex(5, 3), 2);
+  assert.equal(clampMenuIndex(1, 3), 1);
 });

@@ -121,3 +121,38 @@ export function removeHashToken(draft: string, match: HashQueryMatch): string {
   const combined = `${before}${after}`;
   return before.length === 0 ? combined.trimStart() : combined;
 }
+
+/** Clamp a menu highlight index into `[0, length - 1]` (or `0` when empty). */
+export function clampMenuIndex(index: number, length: number): number {
+  if (length <= 0) return 0;
+  return Math.max(0, Math.min(index, length - 1));
+}
+
+/** Ensures a settling summary fetch still belongs to the active session and slot. */
+export function isCurrentSummaryFetch(args: {
+  activePromise: unknown;
+  expectedPromise: unknown;
+  activeSessionKey: string | undefined;
+  fetchSessionKey: string | undefined;
+}): boolean {
+  return (
+    args.activePromise === args.expectedPromise &&
+    args.activeSessionKey === args.fetchSessionKey
+  );
+}
+
+/**
+ * Gates sending when `#` session reference chips are attached:
+ * blocks sending if any attached reference failed to load its summary,
+ * avoiding silently sending a bare `#Title` without context.
+ */
+export function canSubmitWithSessionRefs(args: {
+  composerUnlocked: boolean;
+  isStreaming: boolean;
+  draft: string;
+  refs: readonly { status: "loading" | "ready" | "error" }[];
+}): boolean {
+  if (!args.composerUnlocked || args.isStreaming) return false;
+  if (args.refs.some((ref) => ref.status === "error")) return false;
+  return args.draft.trim().length > 0 || args.refs.length > 0;
+}
