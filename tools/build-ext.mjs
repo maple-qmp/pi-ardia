@@ -97,9 +97,10 @@ function verifyArtifacts() {
   const assetsDir = `${extOut}/assets`;
   assert.ok(existsSync(assetsDir), `Missing assets directory: ${assetsDir}`);
   const assets = readdirSync(assetsDir);
+  const jsAssets = assets.filter((name) => name.endsWith(".js"));
   assert.ok(
-    assets.some((name) => name.endsWith(".js")),
-    `Expected at least one .js bundle under ${assetsDir}`,
+    jsAssets.length >= 2,
+    `Expected lazy code-split .js chunks under ${assetsDir} (found ${jsAssets.length})`,
   );
   assert.ok(
     assets.some((name) => name.endsWith(".css")),
@@ -130,6 +131,18 @@ function verifyArtifacts() {
       body.length,
       0,
       `MV3 CSP violation: inline <script> body detected in ${extOut}/sidepanel.html`,
+    );
+  }
+  assert.equal(
+    /mermaid/i.test(html),
+    false,
+    `Expected ${extOut}/sidepanel.html not to statically load or preload Mermaid chunks`,
+  );
+  for (const cdnHost of ["cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com"]) {
+    assert.equal(
+      html.includes(cdnHost),
+      false,
+      `Forbidden external CDN reference (${cdnHost}) in ${extOut}/sidepanel.html`,
     );
   }
 }

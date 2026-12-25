@@ -34,6 +34,7 @@ function renderStep(
   locale: LocaleId,
   workspace?: string | null,
   autoExpandError = false,
+  isExecuting = false,
 ) {
   if (step.kind === "thinking") {
     return (
@@ -63,7 +64,11 @@ function renderStep(
       key={step.key}
       className="rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[12px] text-muted-foreground"
     >
-      <MarkdownRenderer content={step.text} locale={locale} />
+      <MarkdownRenderer
+        content={step.text}
+        locale={locale}
+        streaming={isExecuting}
+      />
     </div>
   );
 }
@@ -174,14 +179,16 @@ export function TurnExecutionGroup({
             aria-label={t(locale, "turnTimelineLabel")}
             className="flex flex-col gap-1.5"
           >
-            {group.steps.map((step) => renderStep(step, locale, workspace, true))}
+            {group.steps.map((step) =>
+              renderStep(step, locale, workspace, true, group.isExecuting),
+            )}
           </div>
         </TraceCollapsibleContent>
       </TraceCollapsible>
 
       {group.isExecuting && !open && group.latestStep && (
         <div data-slot="turn-latest-step" className="mt-1.5 min-w-0">
-          {renderStep(group.latestStep, locale, workspace, true)}
+          {renderStep(group.latestStep, locale, workspace, true, group.isExecuting)}
         </div>
       )}
     </div>

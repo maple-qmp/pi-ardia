@@ -390,6 +390,7 @@ export function MessageList({
                                   <MarkdownRenderer
                                     content={finalMessage.text}
                                     locale={locale}
+                                    streaming={Boolean(finalMessage.streaming)}
                                   />
                                 )}
                                 {finalMessage.errorMessage && (
@@ -581,7 +582,11 @@ export function MessageList({
                           )}
 
                           {msg.text && (
-                            <MarkdownRenderer content={msg.text} locale={locale} />
+                            <MarkdownRenderer
+                              content={msg.text}
+                              locale={locale}
+                              streaming={Boolean(msg.streaming)}
+                            />
                           )}
 
                           {msg.streaming &&
