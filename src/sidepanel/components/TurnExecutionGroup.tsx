@@ -33,7 +33,6 @@ function renderStep(
   step: TurnExecutionStep,
   locale: LocaleId,
   workspace?: string | null,
-  autoExpandError = false,
   isExecuting = false,
 ) {
   if (step.kind === "thinking") {
@@ -55,14 +54,13 @@ function renderStep(
         locale={locale}
         workspace={workspace}
         aborted={step.aborted}
-        defaultOpen={autoExpandError && (step.tool.status === "error" || Boolean(step.tool.isError))}
       />
     );
   }
   return (
     <div
       key={step.key}
-      className="rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[12px] text-muted-foreground"
+      className="rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[15px] text-muted-foreground"
     >
       <MarkdownRenderer
         content={step.text}
@@ -79,7 +77,7 @@ export function TurnExecutionGroup({
   workspace,
   hasPendingInteraction = false,
 }: TurnExecutionGroupProps) {
-  const initialOpen = group.hasError || hasPendingInteraction;
+  const initialOpen = hasPendingInteraction;
   const [open, setOpen] = useState(initialOpen);
   const [now, setNow] = useState(() => Date.now());
   const userToggledRef = useRef(false);
@@ -144,8 +142,8 @@ export function TurnExecutionGroup({
           setOpen(nextOpen);
         }}
       >
-        <TraceCollapsibleTrigger className="w-full justify-between text-[11.5px]">
-          <TraceLine status={traceStatus} className="w-full gap-1.5 text-[11.5px]">
+        <TraceCollapsibleTrigger className="w-full justify-between text-[14.5px]">
+          <TraceLine status={traceStatus} className="w-full gap-1.5 text-[14.5px]">
             <TraceIcon className="[&_svg:not([class*='size-'])]:size-3.5">
               {group.hasError ? (
                 <AlertCircle className="h-3.5 w-3.5 text-destructive" />
@@ -166,7 +164,7 @@ export function TurnExecutionGroup({
             {group.failedCount > 0 && (
               <span
                 data-slot="turn-error-badge"
-                className="shrink-0 rounded-full bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-destructive"
+                className="shrink-0 rounded-full bg-destructive/15 px-1.5 py-0.5 text-[13px] font-medium leading-none text-destructive"
               >
                 {t(locale, "turnFailedCount", { n: group.failedCount })}
               </span>
@@ -180,7 +178,7 @@ export function TurnExecutionGroup({
             className="flex flex-col gap-1.5"
           >
             {group.steps.map((step) =>
-              renderStep(step, locale, workspace, true, group.isExecuting),
+              renderStep(step, locale, workspace, group.isExecuting),
             )}
           </div>
         </TraceCollapsibleContent>
@@ -188,7 +186,7 @@ export function TurnExecutionGroup({
 
       {group.isExecuting && !open && group.latestStep && (
         <div data-slot="turn-latest-step" className="mt-1.5 min-w-0">
-          {renderStep(group.latestStep, locale, workspace, true, group.isExecuting)}
+          {renderStep(group.latestStep, locale, workspace, group.isExecuting)}
         </div>
       )}
     </div>

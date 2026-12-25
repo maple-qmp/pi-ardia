@@ -216,7 +216,7 @@ test("buildTurnRenderItems aggregates multi-step turns without mutating messages
   assert.equal(settledSummary, "已思考 2 次 · 调用 3 个工具（4.2s）");
 });
 
-test("resolveTurnGroupNextOpen handles streaming auto-collapse, error override, and pending interaction", () => {
+test("resolveTurnGroupNextOpen collapses after completion even with errors, while preserving pending interaction and user toggle", () => {
   // Normal streaming -> completed auto-collapses.
   assert.equal(
     resolveTurnGroupNextOpen({
@@ -230,7 +230,7 @@ test("resolveTurnGroupNextOpen handles streaming auto-collapse, error override, 
     }),
     false,
   );
-  // Error present on completion forces open.
+  // Error present on completion also collapses.
   assert.equal(
     resolveTurnGroupNextOpen({
       wasExecuting: true,
@@ -239,11 +239,11 @@ test("resolveTurnGroupNextOpen handles streaming auto-collapse, error override, 
       hasError: true,
       hasPendingInteraction: false,
       userToggled: false,
-      currentOpen: false,
+      currentOpen: true,
     }),
-    true,
+    false,
   );
-  // New error flips open even if user had collapsed it earlier.
+  // New error respects user's collapsed choice instead of forcing open.
   assert.equal(
     resolveTurnGroupNextOpen({
       wasExecuting: false,
@@ -254,7 +254,7 @@ test("resolveTurnGroupNextOpen handles streaming auto-collapse, error override, 
       userToggled: true,
       currentOpen: false,
     }),
-    true,
+    false,
   );
   // Pending interaction keeps group visible.
   assert.equal(
@@ -284,7 +284,7 @@ test("resolveTurnGroupNextOpen handles streaming auto-collapse, error override, 
   );
 });
 
-test("MessageList SSR renders streaming latest-step, collapsed summary, error auto-expand, visible interaction card, and branch buttons", async (t) => {
+test("MessageList SSR renders streaming latest-step, collapsed summary (even on error), visible interaction card, and branch buttons", async (t) => {
   const cacheRoot = resolve("node_modules/.cache");
   mkdirSync(cacheRoot, { recursive: true });
   const dir = mkdtempSync(join(cacheRoot, "pi-ardia-turn-groups-"));
@@ -378,7 +378,7 @@ test("MessageList SSR renders streaming latest-step, collapsed summary, error au
   // Both user and final assistant message footers expose New session from message.
   assert.equal(doneHtml.split('aria-label="从此消息新建会话"').length - 1, 2);
 
-  // 3. Error step exception: group auto-expands, red indicator shown, failed tool card opens with output.
+  // 3. Error step: red indicator + failed count badge shown on summary, but group stays collapsed after completion.
   const errorHtml = renderToStaticMarkup(
     createElement(MessageList, {
       sessionKey: "tg-error",
@@ -412,8 +412,8 @@ test("MessageList SSR renders streaming latest-step, collapsed summary, error au
   assert.ok(errorHtml.includes('data-has-error="true"'));
   assert.ok(errorHtml.includes("1 步失败"));
   const groupOpenMatch = errorHtml.match(/data-slot="turn-execution-group"[\s\S]*?data-state="(open|closed)"/);
-  assert.equal(groupOpenMatch?.[1], "open", "turn group with error must default open");
-  assert.ok(errorHtml.includes("AssertionError: boom"), "failed tool error output must be visible");
+  assert.equal(groupOpenMatch?.[1], "closed", "completed turn group must stay collapsed even with errors");
+  assert.equal(errorHtml.includes("AssertionError: boom"), false, "errored tool output stays collapsed until expanded");
 
   // 4. Pending interaction card renders OUTSIDE any collapsible region and keeps group open.
   const interactionHtml = renderToStaticMarkup(
@@ -454,7 +454,7 @@ test("MessageList SSR renders streaming latest-step, collapsed summary, error au
   const groupStateMatch = interactionHtml.match(/data-slot="turn-execution-group"[\s\S]*?data-state="(open|closed)"/);
   assert.equal(groupStateMatch?.[1], "open", "group must stay open while interaction is pending");
 
-  // 5. Final assistant message carrying errorMessage keeps preceding execution group expanded.
+  // 5. Final assistant message carrying errorMessage keeps error indicator + error text visible, while group stays collapsed.
   const finalErrMessages: ChatMessage[] = [
     makeMsg({ id: "u1", role: "user", text: "Deploy", timestamp: now }),
     makeMsg({
@@ -494,5 +494,5 @@ test("MessageList SSR renders streaming latest-step, collapsed summary, error au
   assert.ok(finalErrHtml.includes('data-has-error="true"'));
   assert.ok(finalErrHtml.includes("Provider 503"));
   const finalErrState = finalErrHtml.match(/data-slot="turn-execution-group"[\s\S]*?data-state="(open|closed)"/);
-  assert.equal(finalErrState?.[1], "open", "turn group must stay open when final message errors");
+  assert.equal(finalErrState?.[1], "closed", "completed turn group must stay collapsed even when final message errors");
 });

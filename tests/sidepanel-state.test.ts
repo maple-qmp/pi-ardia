@@ -6,6 +6,7 @@ import {
   createEmptyChatState,
   parseHistoryMessages,
   replayLiveEvents,
+  resetStreamingState,
 } from "../src/sidepanel/lib/chat-state.ts";
 import {
   canBranchFromMessage,
@@ -1045,4 +1046,53 @@ test("resolveActiveBranchEntryId matches real compacted get_entries (content str
   // Also works when an assistant entry's timestamp omits/differs from live message timestamp (ordinal fallback).
   const shiftedMessages = messages.map((m, idx) => (idx === 3 ? { ...m, timestamp: 1798191999999 } : m));
   assert.equal(resolveActiveBranchEntryId(compacted, "060427ca", shiftedMessages, "af-live"), "060427ca");
+});
+
+test("applyRpcEvent tracks queue_update and compaction_start/end and resets on stream end", () => {
+  let state = createEmptyChatState();
+  state = applyRpcEvent(state, { type: "agent_start" });
+  state = applyRpcEvent(state, {
+    type: "queue_update",
+    steering: ["Focus on tests\n\n<pi-ardia-browser-context>\nurl: https://x\n</pi-ardia-browser-context>"],
+    followUp: ["Then summarize"],
+  });
+  assert.deepEqual(state.queue, {
+    steering: ["Focus on tests"],
+    followUp: ["Then summarize"],
+  });
+
+  state = applyRpcEvent(state, { type: "compaction_start", reason: "threshold" });
+  assert.equal(state.compacting, true);
+  state = applyRpcEvent(state, { type: "compaction_end", reason: "threshold" });
+  assert.equal(state.compacting, false);
+
+  state = applyRpcEvent(state, { type: "queue_update", steering: [], followUp: [] });
+  assert.equal(state.queue, null);
+
+  state = applyRpcEvent(state, { type: "compaction_start", reason: "overflow" });
+  state = applyRpcEvent(state, {
+    type: "queue_update",
+    steering: ["Still queued"],
+    followUp: [],
+  });
+  state = resetStreamingState(state);
+  assert.equal(state.compacting, false);
+  assert.equal(state.queue, null);
+});
+
+test("executeRetryTurn forwards rawText from editFromHere to sendPrompt", async () => {
+  let receivedRaw: string | undefined;
+  const outcome = await executeRetryTurn({
+    userMessageId: "u1",
+    editFromHere: async () => ({
+      ok: true,
+      rawText: "Check this\n\n<pi-ardia-browser-context>\nurl: https://old.example\n</pi-ardia-browser-context>",
+    }),
+    forkBeforeUserMessage: async () => ({ forked: false }),
+    sendPrompt: async (opts) => {
+      receivedRaw = opts?.rawText;
+    },
+  });
+  assert.deepEqual(outcome, { sent: true });
+  assert.match(receivedRaw ?? "", /https:\/\/old\.example/);
 });

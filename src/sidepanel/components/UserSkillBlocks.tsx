@@ -46,7 +46,7 @@ function SkillBlockItem({
             name: skill.name,
           })}
           className={cn(
-            "inline-flex w-full max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-border/75 bg-background/75 px-2 py-1 text-left text-[11.5px] leading-snug text-foreground transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 cursor-pointer",
+            "inline-flex w-full max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-border/75 bg-background/75 px-2 py-1 text-left text-[14.5px] leading-snug text-foreground transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 cursor-pointer",
           )}
         >
           <ChevronRight
@@ -59,7 +59,7 @@ function SkillBlockItem({
           <span className="min-w-0 flex-1 truncate font-mono font-medium">
             {label}
           </span>
-          <span className="shrink-0 whitespace-nowrap text-[10.5px] font-normal text-muted-foreground">
+          <span className="shrink-0 whitespace-nowrap text-[13.5px] font-normal text-muted-foreground">
             {t(locale, open ? "skillCollapse" : "skillExpand")}
           </span>
         </button>
@@ -72,14 +72,14 @@ function SkillBlockItem({
           <div
             data-slot="user-skill-location"
             title={skill.location}
-            className="truncate border-b border-border/60 bg-muted/40 px-2 py-1 font-mono text-[10px] text-muted-foreground"
+            className="truncate border-b border-border/60 bg-muted/40 px-2 py-1 font-mono text-[13px] text-muted-foreground"
           >
             {skill.location}
           </div>
         )}
         <pre
           data-slot="user-skill-raw"
-          className="max-h-60 overflow-auto whitespace-pre-wrap break-words p-2 font-mono text-[11px] leading-relaxed text-foreground/90"
+          className="max-h-60 overflow-auto whitespace-pre-wrap break-words p-2 font-mono text-[14px] leading-relaxed text-foreground/90"
         >
           {skill.content}
         </pre>
@@ -109,7 +109,7 @@ export function UserSkillBlocks({
       {userText && (
         <div
           data-slot="user-skill-instruction"
-          className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed"
+          className="whitespace-pre-wrap break-words text-[16.5px] leading-relaxed"
         >
           {userText}
         </div>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, X } from "lucide-react";
-import { BrowserContextEngine } from "../shared/context-engine.ts";
+import { BrowserContextEngine, stripBrowserContext } from "../shared/context-engine.ts";
 import { summarizeUserMessageText } from "../shared/skill-blocks.ts";
 import type {
   LocaleId,
@@ -14,7 +14,11 @@ import { MessageList } from "./components/MessageList.tsx";
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
 import { usePageContext } from "./hooks/usePageContext.ts";
 import { useTheme } from "./hooks/useTheme.ts";
-import { BridgeClient, type BridgeSnapshot } from "./lib/bridge-client.ts";
+import {
+  BridgeClient,
+  type BridgeSnapshot,
+  type QueuedPromptMode,
+} from "./lib/bridge-client.ts";
 import { detectInitialLocale, normalizeLocale, t } from "./lib/i18n.ts";
 import { executeRetryTurn, findPrecedingUserMessage } from "./lib/message-actions.ts";
 import type { FrontendQuickCommandId } from "./lib/slash-commands.ts";
@@ -107,7 +111,11 @@ export function App() {
   }, [client, locale]);
 
   const handleSend = useCallback(
-    (text: string, sessionRefs?: SessionReferenceSummary[]) => {
+    async (
+      text: string,
+      sessionRefs?: SessionReferenceSummary[],
+      mode: "prompt" | QueuedPromptMode = "prompt",
+    ): Promise<boolean> => {
       setInlineNotice(null);
       const built = contextEngineRef.current!.buildPrompt(text, pageContext, {
         includePage: sharePage,
@@ -116,7 +124,20 @@ export function App() {
           ? { sessionReferences: sessionRefs }
           : {}),
       });
-      void client.sendPrompt(built.message, text, { onCommit: built.commit });
+      if (mode === "steer" || mode === "followUp") {
+        const res = await client.sendQueuedPrompt(built.message, mode, {
+          onCommit: built.commit,
+        });
+        if (!res.ok) {
+          if (res.error) setInlineNotice(res.error);
+          return false;
+        }
+        return true;
+      }
+      const res = await client.sendPromptDetailed(built.message, text, {
+        onCommit: built.commit,
+      });
+      return res.ok;
     },
     [client, pageContext, sharePage],
   );
@@ -185,12 +206,33 @@ export function App() {
         userMessageId: userMsg.id,
         editFromHere: (id) => client.editFromHere(id),
         forkBeforeUserMessage: (id) => client.forkBeforeUserMessage(id),
-        sendPrompt: async () => {
+        sendPrompt: async (opts) => {
+          if (opts?.rawText) {
+            const display = stripBrowserContext(opts.rawText) || userMsg.text;
+            const res = await client.sendPromptDetailed(opts.rawText, display);
+            if (!res.ok) {
+              const fallback = summarizeUserMessageText(opts.rawText).trim();
+              if (fallback) {
+                draftSeqRef.current += 1;
+                setDraftRequest({ id: draftSeqRef.current, text: fallback });
+              }
+            }
+            return;
+          }
           const built = contextEngineRef.current!.buildPrompt(userMsg.text, pageContext, {
             includePage: sharePage,
             browserName: "Ardia",
           });
-          await client.sendPrompt(built.message, userMsg.text, { onCommit: built.commit });
+          const res = await client.sendPromptDetailed(built.message, userMsg.text, {
+            onCommit: built.commit,
+          });
+          if (!res.ok) {
+            const fallback = summarizeUserMessageText(userMsg.text).trim();
+            if (fallback) {
+              draftSeqRef.current += 1;
+              setDraftRequest({ id: draftSeqRef.current, text: fallback });
+            }
+          }
         },
       });
       if (!outcome.sent && outcome.reason === "branch_failed") {
@@ -300,14 +342,14 @@ export function App() {
         />
 
         {snapshot.chat.loadErrors.length > 0 && (
-          <div className="mx-3 mt-2 shrink-0 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+          <div className="mx-3 mt-2 shrink-0 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[14px] text-amber-900 dark:text-amber-200">
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <details className="min-w-0 flex-1">
                 <summary className="cursor-pointer select-none font-medium">
                   {t(locale, "loadErrorsTitle", { n: snapshot.chat.loadErrors.length })}
                 </summary>
-                <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-amber-500/25 bg-background/70 p-2 font-mono text-[10.5px] text-foreground">
+                <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-amber-500/25 bg-background/70 p-2 font-mono text-[13.5px] text-foreground">
                   {snapshot.chat.loadErrors.join("\n")}
                 </pre>
               </details>
@@ -334,6 +376,7 @@ export function App() {
           systemNotice={snapshot.chat.systemNotice}
           composerUnlocked={snapshot.composerUnlocked}
           isStreaming={snapshot.chat.isStreaming}
+          compacting={Boolean(snapshot.chat.compacting)}
           pendingInteraction={snapshot.chat.pendingInteraction}
           onEditFromHere={handleEditFromHere}
           onNewSessionFromMessage={handleNewSessionFromMessage}
@@ -361,6 +404,8 @@ export function App() {
           onToggleSharePage={setSharePage}
           onSend={handleSend}
           onAbort={() => void client.abort()}
+          queue={snapshot.chat.queue ?? null}
+          onClearQueue={() => client.clearQueue()}
           onSelectModel={(model) => void client.setModel(model)}
           onSelectThinkingLevel={(level) => void client.setThinkingLevel(level)}
           onExecuteQuickCommand={handleExecuteQuickCommand}

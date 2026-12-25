@@ -30,6 +30,7 @@ export function ThinkingBlock({
   const [open, setOpen] = useState(isStreaming);
   const userToggledRef = useRef(false);
   const prevStreamingRef = useRef(isStreaming);
+  const contentRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const wasStreaming = prevStreamingRef.current;
@@ -41,6 +42,12 @@ export function ThinkingBlock({
       setOpen(false);
     }
   }, [isStreaming]);
+
+  useEffect(() => {
+    if (!isStreaming || !open) return;
+    const el = contentRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [isStreaming, open, text]);
 
   const preview = useMemo(
     () => (open || isStreaming ? "" : getThinkingPreview(text)),
@@ -62,10 +69,10 @@ export function ThinkingBlock({
           setOpen(nextOpen);
         }}
       >
-        <TraceCollapsibleTrigger className="w-full justify-between text-[11.5px]">
+        <TraceCollapsibleTrigger className="w-full justify-between text-[14.5px]">
           <TraceLine
             status={isStreaming ? "running" : undefined}
-            className="w-full gap-1.5 text-[11.5px]"
+            className="w-full gap-1.5 text-[14.5px]"
           >
             <TraceIcon className="[&_svg:not([class*='size-'])]:size-3.5">
               {isStreaming ? (
@@ -78,19 +85,22 @@ export function ThinkingBlock({
               {isStreaming ? t(locale, "thinkingStreaming") : t(locale, "thinkingBlock")}
             </TraceTitle>
             {preview && (
-              <span className="min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground/85">
+              <span className="min-w-0 flex-1 truncate text-[14px] font-normal text-muted-foreground/85">
                 {preview}
               </span>
             )}
             {durationLabel && !isStreaming && (
-              <TraceDescription className="ml-auto font-mono text-[10px]">
+              <TraceDescription className="ml-auto font-mono text-[13px]">
                 {durationLabel}
               </TraceDescription>
             )}
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="ml-[calc(--spacing(2)-1px)] pl-3 pr-0.5">
-          <div className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-[12px] leading-relaxed text-muted-foreground">
+          <div
+            ref={contentRef}
+            className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-[15px] leading-relaxed text-muted-foreground"
+          >
             {text}
           </div>
         </TraceCollapsibleContent>

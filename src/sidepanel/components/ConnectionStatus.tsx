@@ -106,7 +106,7 @@ export function ConnectionStatus({
             <p className="text-xs font-medium text-foreground">
               {t(locale, "stoppedTitle")}
             </p>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-[14px] leading-relaxed text-muted-foreground">
               {t(locale, "stoppedDesc")}
             </p>
             <div className="pt-1.5">
@@ -130,7 +130,7 @@ export function ConnectionStatus({
             <p className="text-xs font-medium text-foreground">
               {t(locale, "takenOverTitle")}
             </p>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-[14px] leading-relaxed text-muted-foreground">
               {t(locale, "takenOverDesc")}
             </p>
             <div className="pt-1.5">
@@ -154,7 +154,7 @@ export function ConnectionStatus({
             <p className="text-xs font-medium text-foreground">
               {t(locale, "disconnectedTitle")}
             </p>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-[14px] leading-relaxed text-muted-foreground">
               {t(locale, "disconnectedDesc")}
             </p>
             <div className="pt-1.5">
@@ -182,19 +182,19 @@ export function ConnectionStatus({
             <p className="text-xs font-medium text-foreground">
               {t(locale, "errorTitle")}
             </p>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+            <p className="mt-0.5 text-[14px] leading-relaxed text-muted-foreground">
               {localizedReason}
             </p>
           </div>
 
           {installCommand && (
             <div className="space-y-1.5">
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-[14px] text-muted-foreground">
                 {t(locale, "installHint")}
               </p>
               <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/60 px-2.5 py-2">
                 <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-foreground">
+                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[14px] text-foreground">
                   {installCommand}
                 </code>
                 <Button
@@ -214,11 +214,11 @@ export function ConnectionStatus({
           )}
 
           {showDetail && (
-            <details className="text-[11px] text-muted-foreground">
+            <details className="text-[14px] text-muted-foreground">
               <summary className="cursor-pointer select-none hover:text-foreground">
                 {t(locale, "errorDetail")}
               </summary>
-              <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-2 font-mono text-[10.5px]">
+              <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-2 font-mono text-[13.5px]">
                 {[errorCode, errorMessage, errorDetail].filter(Boolean).join("\n")}
               </pre>
             </details>

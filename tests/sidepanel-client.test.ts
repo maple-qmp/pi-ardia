@@ -2099,3 +2099,137 @@ test("BridgeClient.newSessionFromMessage deletes orphan forked session file when
 
   client.dispose();
 });
+
+test("BridgeClient.sendPromptDetailed drops optimistic message on failure, supports steer/followUp/clearQueue, and coalesces streaming deltas", async () => {
+  const sockets: FakeWebSocket[] = [];
+  const client = new BridgeClient({
+    storage: new MemoryStorage(),
+    ensureBridge: async () => ({
+      url: "http://127.0.0.1:7362",
+      wsUrl: "ws://127.0.0.1:7362?token=tok",
+      port: 7362,
+      started: false,
+    }),
+    createWebSocket: (url) => {
+      const ws = new FakeWebSocket(url);
+      sockets.push(ws);
+      return ws;
+    },
+  });
+
+  await client.connect();
+  const ws = sockets[0]!;
+  ws.emitOpen();
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-queue");
+  await flushMicrotasks();
+  replyStandardBootstrap(ws, "sess-queue");
+  await flushMicrotasks();
+
+  // 1. sendPromptDetailed removes optimistic user bubble when RPC fails.
+  const failPromise = client.sendPromptDetailed("Hello", "Hello");
+  assert.equal(
+    client.getSnapshot().chat.messages.some((m) => m.role === "user" && m.text === "Hello"),
+    true,
+  );
+  const promptReq = ws.sent.filter((f) => f.payload.type === "prompt").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "prompt",
+      id: promptReq.payload.id,
+      success: false,
+      error: "Provider error",
+    },
+  });
+  const failRes = await failPromise;
+  assert.deepEqual(failRes, { ok: false, reason: "error", error: "Provider error" });
+  assert.equal(
+    client.getSnapshot().chat.messages.some((m) => m.role === "user" && m.text === "Hello"),
+    false,
+    "failed send must remove phantom optimistic user bubble",
+  );
+  assert.equal(
+    client.getSnapshot().chat.messages.at(-1)?.role,
+    "system",
+  );
+
+  // 2. Coalesced streaming deltas notify listeners once across multiple frames, and agent_end flushes immediately.
+  let listenerCalls = 0;
+  const unsub = client.subscribe(() => {
+    listenerCalls += 1;
+  });
+  listenerCalls = 0; // reset after initial subscribe call
+
+  ws.emitFrame({ channel: "rpc", payload: { type: "agent_start" } });
+  ws.emitFrame({ channel: "rpc", payload: { type: "message_start", message: { role: "assistant" } } });
+  const beforeDeltas = listenerCalls;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "A" } },
+  });
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "B" } },
+  });
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "C" } },
+  });
+  assert.equal(listenerCalls, beforeDeltas, "message_update deltas should coalesce until next frame");
+  assert.equal(client.getSnapshot().chat.messages.at(-1)?.text, "ABC");
+
+  // 3. sendQueuedPrompt sends steer and follow_up RPC commands.
+  const steerPromise = client.sendQueuedPrompt("Steer now", "steer");
+  const steerReq = ws.sent.filter((f) => f.payload.type === "steer").at(-1)!;
+  assert.equal(steerReq.payload.message, "Steer now");
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "response", command: "steer", id: steerReq.payload.id, success: true, data: { disposition: "queued" } },
+  });
+  assert.deepEqual(await steerPromise, { ok: true });
+
+  const followPromise = client.sendQueuedPrompt("After done", "followUp");
+  const followReq = ws.sent.filter((f) => f.payload.type === "follow_up").at(-1)!;
+  assert.equal(followReq.payload.message, "After done");
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "response", command: "follow_up", id: followReq.payload.id, success: true, data: { disposition: "queued" } },
+  });
+  assert.deepEqual(await followPromise, { ok: true });
+
+  ws.emitFrame({
+    channel: "rpc",
+    payload: { type: "queue_update", steering: ["Steer now"], followUp: ["After done"] },
+  });
+  assert.deepEqual(client.getSnapshot().chat.queue, {
+    steering: ["Steer now"],
+    followUp: ["After done"],
+  });
+
+  // 4. clearQueue sends clear_queue and resets snapshot.chat.queue.
+  const clearPromise = client.clearQueue();
+  const clearReq = ws.sent.filter((f) => f.payload.type === "clear_queue").at(-1)!;
+  ws.emitFrame({
+    channel: "rpc",
+    payload: {
+      type: "response",
+      command: "clear_queue",
+      id: clearReq.payload.id,
+      success: true,
+      data: { steering: ["Steer now"], followUp: ["After done"] },
+    },
+  });
+  assert.deepEqual(await clearPromise, {
+    steering: ["Steer now"],
+    followUp: ["After done"],
+  });
+  assert.equal(client.getSnapshot().chat.queue, null);
+
+  ws.emitFrame({ channel: "rpc", payload: { type: "agent_end" } });
+  assert.equal(client.getSnapshot().chat.isStreaming, false);
+
+  unsub();
+  client.dispose();
+});

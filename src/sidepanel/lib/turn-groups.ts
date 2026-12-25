@@ -322,7 +322,8 @@ export function buildTurnRenderItems(
 
 /**
  * Resolve whether a TurnExecutionGroup should be expanded or collapsed.
- * Guarantees errors and pending user interactions are never hidden.
+ * Collapses after execution finishes (even when errors occurred) unless the
+ * user toggled it manually or a pending user interaction requires attention.
  */
 export function resolveTurnGroupNextOpen(params: {
   wasExecuting: boolean;
@@ -334,11 +335,8 @@ export function resolveTurnGroupNextOpen(params: {
   currentOpen: boolean;
 }): boolean {
   if (params.hasPendingInteraction) return true;
-  // Always pop open when a new failure occurs.
-  if (params.hasError && !params.hadError) return true;
   if (params.userToggled) return params.currentOpen;
-  if (params.hasError) return true;
-  if (params.wasExecuting && !params.isExecuting) return false;
+  if (!params.isExecuting) return false;
   return params.currentOpen;
 }
 

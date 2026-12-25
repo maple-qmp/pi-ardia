@@ -871,7 +871,7 @@ function generateShortEntryId(existingIds: { has(id: string): boolean }): string
   return randomUUID();
 }
 
-function extractUserEntryText(entry: Record<string, unknown>): string | undefined {
+function extractUserEntryRawText(entry: Record<string, unknown>): string | undefined {
   if (entry.type !== "message") return undefined;
   const msg = entry.message as { role?: unknown; content?: unknown } | undefined;
   if (!msg || typeof msg !== "object" || msg.role !== "user") return undefined;
@@ -891,8 +891,15 @@ function extractUserEntryText(entry: Record<string, unknown>): string | undefine
         parts.push(block.text);
       }
     }
-    raw = parts.join("\n").trim();
+    raw = parts.join("\n");
   }
+  const trimmed = raw.trim();
+  return trimmed || undefined;
+}
+
+function extractUserEntryText(entry: Record<string, unknown>): string | undefined {
+  const raw = extractUserEntryRawText(entry);
+  if (!raw) return undefined;
   const stripped = summarizeUserMessageText(raw).trim();
   return stripped || undefined;
 }
@@ -944,6 +951,7 @@ export function branchSessionInPlace(
         ? target.parentId
         : null;
   const text = extractUserEntryText(target);
+  const rawText = extractUserEntryRawText(target);
   const branchEntryId = generateShortEntryId(byId);
 
   let fd: number;
@@ -995,6 +1003,7 @@ export function branchSessionInPlace(
     parentId: branchParentId,
     previousLeafId,
     ...(text ? { text } : {}),
+    ...(rawText ? { rawText } : {}),
   };
 }
 

@@ -77,7 +77,7 @@ const inputGroupButtonVariants = cva(
   {
     variants: {
       size: {
-        xs: "h-6 gap-1 rounded-[calc(var(--radius)-3px)] px-2 text-[11px] [&>svg:not([class*='size-'])]:size-3",
+        xs: "h-6 gap-1 rounded-[calc(var(--radius)-3px)] px-2 text-[14px] [&>svg:not([class*='size-'])]:size-3",
         sm: "h-7 gap-1.5 px-2.5 text-xs",
         "icon-xs":
           "size-6 rounded-[calc(var(--radius)-3px)] p-0 has-[>svg]:p-0",
@@ -150,7 +150,7 @@ function InputGroupTextarea({
     <textarea
       data-slot="input-group-control"
       className={cn(
-        "block w-full min-w-0 flex-1 resize-none rounded-none border-0 bg-transparent px-3 pt-2.5 pb-1.5 text-[13.5px] leading-relaxed text-foreground shadow-none ring-0 outline-none placeholder:text-muted-foreground/75 focus-visible:ring-0 disabled:cursor-not-allowed disabled:bg-transparent disabled:opacity-60 aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
+        "block w-full min-w-0 flex-1 resize-none rounded-none border-0 bg-transparent px-3 pt-2.5 pb-1.5 text-[16.5px] leading-relaxed text-foreground shadow-none ring-0 outline-none placeholder:text-muted-foreground/75 focus-visible:ring-0 disabled:cursor-not-allowed disabled:bg-transparent disabled:opacity-60 aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
         className,
       )}
       {...props}

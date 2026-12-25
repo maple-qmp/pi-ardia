@@ -270,4 +270,25 @@ test("summary fetch guards, error-ref send gating, and menu index clamping work 
   assert.equal(clampMenuIndex(-2, 4), 0);
   assert.equal(clampMenuIndex(5, 3), 2);
   assert.equal(clampMenuIndex(1, 3), 1);
+
+  assert.equal(
+    canSubmitWithSessionRefs({
+      composerUnlocked: true,
+      isStreaming: true,
+      allowStreaming: true,
+      draft: "steer this",
+      refs: [],
+    }),
+    true,
+  );
+  assert.equal(
+    canSubmitWithSessionRefs({
+      composerUnlocked: true,
+      isStreaming: true,
+      allowStreaming: true,
+      draft: "steer this",
+      refs: [{ status: "error" }],
+    }),
+    false,
+  );
 });

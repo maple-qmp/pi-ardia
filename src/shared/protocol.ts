@@ -91,6 +91,9 @@ export const rpc = {
   abort(): RpcCommand {
     return { type: "abort" };
   },
+  clearQueue(): RpcCommand {
+    return { type: "clear_queue" };
+  },
   getState(): RpcCommand {
     return { type: "get_state" };
   },
@@ -196,6 +199,8 @@ export interface BranchInSessionResult {
   parentId: string | null;
   previousLeafId?: string | null;
   text?: string;
+  /** Original user prompt text including injected browser/session context blocks. */
+  rawText?: string;
 }
 
 export interface ForkSessionFromEntryResult {

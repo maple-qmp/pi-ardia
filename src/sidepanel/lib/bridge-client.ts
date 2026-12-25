@@ -44,6 +44,7 @@ import {
 } from "./chrome.ts";
 import {
   type ChatState,
+  type ChatMessage,
   appendOptimisticUserMessage,
   applyRpcEvent,
   createEmptyChatState,
@@ -97,6 +98,8 @@ export interface BranchActionResult {
   ok: boolean;
   mode?: "in_session" | "new_session";
   prefillText?: string;
+  /** Original prompt text (with injected context blocks) for faithful re-sends. */
+  rawText?: string;
   sessionId?: string | null;
   sessionPath?: string | null;
   reason?: "busy" | "entry_not_found" | "cancelled" | "branch_failed";
@@ -161,6 +164,16 @@ type PendingRequest = {
 };
 
 export type BridgeListener = (snapshot: BridgeSnapshot) => void;
+
+export type QueuedPromptMode = "steer" | "followUp";
+
+export type SendPromptResult =
+  | { ok: true }
+  | { ok: false; reason: "locked" | "cancelled" | "error"; error?: string };
+
+type ScheduledNotify =
+  | { kind: "raf"; handle: number }
+  | { kind: "timeout"; handle: ReturnType<typeof setTimeout> };
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object"
@@ -236,7 +249,7 @@ export class BridgeClient {
   private retriedInvalidSession = false;
   private hadConnected = false;
   private sessionEpoch = 0;
-
+  private scheduledNotify: ScheduledNotify | null = null;
   private snapshot: BridgeSnapshot = {
     phase: "idle",
     reconnectAttempt: 0,
@@ -291,7 +304,10 @@ export class BridgeClient {
     };
   }
 
-  private update(patch: Partial<BridgeSnapshot>): void {
+  private update(
+    patch: Partial<BridgeSnapshot>,
+    opts?: { defer?: boolean },
+  ): void {
     const next: BridgeSnapshot = { ...this.snapshot, ...patch };
     next.composerUnlocked = canUnlockComposer({
       connected: next.phase === "connected",
@@ -299,8 +315,46 @@ export class BridgeClient {
       historyLoaded: next.historyLoaded,
     });
     this.snapshot = next;
+    if (opts?.defer) {
+      this.scheduleNotify();
+      return;
+    }
+    this.cancelScheduledNotify();
+    this.notifyListeners();
+  }
+
+  private notifyListeners(): void {
     for (const listener of this.listeners) {
       listener(this.snapshot);
+    }
+  }
+
+  /**
+   * Coalesce high-frequency streaming deltas into at most one listener
+   * notification per animation frame so React re-renders (and Markdown
+   * re-parses) stay bounded regardless of token rate.
+   */
+  private scheduleNotify(): void {
+    if (this.scheduledNotify || this.disposed) return;
+    const flush = () => {
+      this.scheduledNotify = null;
+      if (!this.disposed) this.notifyListeners();
+    };
+    if (typeof requestAnimationFrame === "function") {
+      this.scheduledNotify = { kind: "raf", handle: requestAnimationFrame(flush) };
+    } else {
+      this.scheduledNotify = { kind: "timeout", handle: setTimeout(flush, 16) };
+    }
+  }
+
+  private cancelScheduledNotify(): void {
+    const scheduled = this.scheduledNotify;
+    if (!scheduled) return;
+    this.scheduledNotify = null;
+    if (scheduled.kind === "raf") {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(scheduled.handle);
+    } else {
+      clearTimeout(scheduled.handle);
     }
   }
 
@@ -453,6 +507,7 @@ export class BridgeClient {
     this.clearReconnectTimer();
     this.closeSocket();
     this.rejectAllPending("disposed");
+    this.cancelScheduledNotify();
     this.listeners.clear();
   }
 
@@ -621,7 +676,9 @@ export class BridgeClient {
 
     const nextChat = applyRpcEvent(this.snapshot.chat, evt);
     if (nextChat !== this.snapshot.chat) {
-      this.update({ chat: nextChat });
+      const defer =
+        evt.type === "message_update" || evt.type === "tool_execution_update";
+      this.update({ chat: nextChat }, { defer });
     }
   }
 
@@ -866,60 +923,37 @@ export class BridgeClient {
     displayText: string,
     options?: { onCommit?: () => void },
   ): Promise<boolean> {
-    if (!this.snapshot.composerUnlocked) return false;
+    const res = await this.sendPromptDetailed(messageToSend, displayText, options);
+    return res.ok;
+  }
+
+  /**
+   * Send a prompt with an optimistic user bubble. On rejection the optimistic
+   * bubble is removed again so callers can restore the draft without leaving a
+   * phantom (non-branchable) user message behind.
+   */
+  async sendPromptDetailed(
+    messageToSend: string,
+    displayText: string,
+    options?: { onCommit?: () => void },
+  ): Promise<SendPromptResult> {
+    if (!this.snapshot.composerUnlocked) return { ok: false, reason: "locked" };
     const epoch = this.sessionEpoch;
-    this.update({
-      chat: appendOptimisticUserMessage(this.snapshot.chat, displayText),
-    });
-    try {
-      const res = await this.sendRpc(rpc.prompt(messageToSend));
-      if (!this.isEpochCurrent(epoch)) return false;
-      if (res.success !== true) {
-        const errMsg =
-          typeof res.error === "string" && res.error.trim().length > 0
-            ? res.error
-            : "Prompt failed";
-        this.update({
-          chat: {
-            ...this.snapshot.chat,
-            isStreaming: false,
-            messages: [
-              ...this.snapshot.chat.messages,
-              {
-                id: `err-${Date.now()}`,
-                role: "system",
-                text: errMsg,
-                thinking: "",
-                toolCalls: [],
-                timestamp: Date.now(),
-                level: "error",
-              },
-            ],
-          },
-        });
-        return false;
-      }
-      if (asRecord(res.data)?.cancelled === true) {
-        this.update({
-          chat: {
-            ...this.snapshot.chat,
-            isStreaming: false,
-          },
-        });
-        return false;
-      }
-      options?.onCommit?.();
-      void this.refreshSessions(epoch);
-      return true;
-    } catch (error) {
-      if (!this.isEpochCurrent(epoch)) return false;
-      const errMsg = error instanceof Error ? error.message : String(error);
+    const optimisticChat = appendOptimisticUserMessage(this.snapshot.chat, displayText);
+    const optimisticId =
+      optimisticChat !== this.snapshot.chat ? optimisticChat.messages.at(-1)?.id : undefined;
+    this.update({ chat: optimisticChat });
+    const dropOptimistic = (messages: ChatMessage[]): ChatMessage[] =>
+      optimisticId
+        ? messages.filter((m) => !(m.id === optimisticId && m.optimistic))
+        : messages;
+    const fail = (errMsg: string): SendPromptResult => {
       this.update({
         chat: {
           ...this.snapshot.chat,
           isStreaming: false,
           messages: [
-            ...this.snapshot.chat.messages,
+            ...dropOptimistic(this.snapshot.chat.messages),
             {
               id: `err-${Date.now()}`,
               role: "system",
@@ -932,7 +966,97 @@ export class BridgeClient {
           ],
         },
       });
-      return false;
+      return { ok: false, reason: "error", error: errMsg };
+    };
+    try {
+      const res = await this.sendRpc(rpc.prompt(messageToSend));
+      if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "cancelled" };
+      if (res.success !== true) {
+        const errMsg =
+          typeof res.error === "string" && res.error.trim().length > 0
+            ? res.error
+            : "Prompt failed";
+        return fail(errMsg);
+      }
+      if (asRecord(res.data)?.cancelled === true) {
+        this.update({
+          chat: {
+            ...this.snapshot.chat,
+            isStreaming: false,
+            messages: dropOptimistic(this.snapshot.chat.messages),
+          },
+        });
+        return { ok: false, reason: "cancelled" };
+      }
+      options?.onCommit?.();
+      void this.refreshSessions(epoch);
+      return { ok: true };
+    } catch (error) {
+      if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "cancelled" };
+      const errMsg = error instanceof Error ? error.message : String(error);
+      return fail(errMsg);
+    }
+  }
+
+  /**
+   * Queue a message while the agent is running. `steer` is delivered after the
+   * current tool batch (before the next LLM call); `followUp` waits until the
+   * agent fully finishes. Delivery is reflected via `queue_update` and the
+   * eventual user `message_start`, so no optimistic bubble is inserted here.
+   */
+  async sendQueuedPrompt(
+    messageToSend: string,
+    mode: QueuedPromptMode,
+    options?: { onCommit?: () => void },
+  ): Promise<SendPromptResult> {
+    if (!this.snapshot.composerUnlocked) return { ok: false, reason: "locked" };
+    const epoch = this.sessionEpoch;
+    try {
+      const res = await this.sendRpc(
+        mode === "steer" ? rpc.steer(messageToSend) : rpc.followUp(messageToSend),
+      );
+      if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "cancelled" };
+      if (res.success !== true) {
+        const errMsg =
+          typeof res.error === "string" && res.error.trim().length > 0
+            ? res.error
+            : mode === "steer"
+              ? "Steer failed"
+              : "Follow-up failed";
+        return { ok: false, reason: "error", error: errMsg };
+      }
+      options?.onCommit?.();
+      return { ok: true };
+    } catch (error) {
+      if (!this.isEpochCurrent(epoch)) return { ok: false, reason: "cancelled" };
+      return {
+        ok: false,
+        reason: "error",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /** Remove queued steer / follow-up messages and return their (display) text. */
+  async clearQueue(): Promise<{ steering: string[]; followUp: string[] } | null> {
+    try {
+      const res = await this.sendRpc(rpc.clearQueue());
+      if (res.success !== true) return null;
+      const data = asRecord(res.data);
+      const pick = (value: unknown): string[] =>
+        Array.isArray(value)
+          ? value
+              .filter((x): x is string => typeof x === "string")
+              .map((x) => summarizeUserMessageText(x).trim())
+              .filter(Boolean)
+          : [];
+      const cleared = { steering: pick(data?.steering), followUp: pick(data?.followUp) };
+      if (this.snapshot.chat.queue) {
+        this.update({ chat: { ...this.snapshot.chat, queue: null } });
+      }
+      return cleared;
+    } catch {
+      return null;
     }
   }
 
@@ -1321,6 +1445,9 @@ export class BridgeClient {
       ok: true,
       mode: "in_session",
       prefillText,
+      ...(typeof branchData?.rawText === "string" && branchData.rawText.trim()
+        ? { rawText: branchData.rawText }
+        : {}),
       sessionId: this.snapshot.sessionId,
       sessionPath: this.snapshot.sessionPath ?? sessionPath,
     };

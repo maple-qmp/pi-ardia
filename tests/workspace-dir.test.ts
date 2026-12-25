@@ -14,7 +14,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
-import { ensureWorkspaceDir, resolveDefaultWorkspaceDir } from "../src/bridge/config.ts";
+import {
+  buildArdiaEnvironmentPrompt,
+  ensureWorkspaceDir,
+  resolveDefaultWorkspaceDir,
+} from "../src/bridge/config.ts";
 import { parseBridgeArgs, startBridge } from "../src/bridge/server.ts";
 import { buildBrowserWsUrl } from "../src/shared/protocol.ts";
 
@@ -140,6 +144,26 @@ test("ensureWorkspaceDir creates nested directories with mode 0o700 and is idemp
   // Calling again succeeds idempotently.
   assert.equal(ensureWorkspaceDir(target), target);
   assert.equal(existsSync(target), true);
+});
+
+test("buildArdiaEnvironmentPrompt identifies pi-ardia, side-panel context blocks, and workspace role cleanly", () => {
+  const defaultPrompt = buildArdiaEnvironmentPrompt({
+    cwd: "/Users/test/.pi/pi-ardia/workspace",
+    isDefaultWorkspace: true,
+  });
+  assert.match(defaultPrompt, /pi-ardia/);
+  assert.match(defaultPrompt, /Ardia browser side-panel/);
+  assert.match(defaultPrompt, /pi-ardia-browser-context/);
+  assert.match(defaultPrompt, /pi-ardia-session-context/);
+  assert.match(defaultPrompt, /neutral pi-ardia scratch workspace/);
+  assert.equal(/[\r\n<>]/.test(defaultPrompt), false, "prompt must be single-line and shell-safe");
+
+  const repoPrompt = buildArdiaEnvironmentPrompt({
+    cwd: "/Users/test/repo",
+    isDefaultWorkspace: false,
+  });
+  assert.match(repoPrompt, /\/Users\/test\/repo/);
+  assert.equal(repoPrompt.includes("scratch workspace"), false);
 });
 
 test(

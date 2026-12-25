@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Globe,
   Hash,
+  ListPlus,
   Loader2,
   RotateCcw,
   Search,
@@ -21,7 +22,8 @@ import type {
   SlashCommandDescriptor,
   SlashCommandSource,
 } from "../../shared/protocol.ts";
-import type { ConnectionPhase, ModelDescriptor } from "../lib/bridge-client.ts";
+import type { ConnectionPhase, ModelDescriptor, QueuedPromptMode } from "../lib/bridge-client.ts";
+import { hasQueuedMessages, type PendingMessageQueue } from "../lib/chat-state.ts";
 import { resolveComposerKeyAction, showCompletionMenu } from "../lib/composer-keys.ts";
 import { formatRelativeTime, t, translateThinkingLevel, type I18nKey } from "../lib/i18n.ts";
 import {
@@ -86,8 +88,14 @@ export interface ComposerProps {
   sessionKey?: string;
   initialDraft?: string;
   onToggleSharePage: (enabled: boolean) => void;
-  onSend: (text: string, sessionRefs?: SessionReferenceSummary[]) => void;
+  onSend: (
+    text: string,
+    sessionRefs?: SessionReferenceSummary[],
+    mode?: "prompt" | QueuedPromptMode,
+  ) => Promise<boolean> | boolean | void;
   onAbort: () => void;
+  queue?: PendingMessageQueue | null;
+  onClearQueue?: () => Promise<{ steering: string[]; followUp: string[] } | null> | void;
   onSelectModel: (model: ModelDescriptor) => void;
   onSelectThinkingLevel: (level: string) => void;
   onExecuteQuickCommand?: (command: FrontendQuickCommandId) => Promise<void> | void;
@@ -125,6 +133,8 @@ export function Composer({
   onToggleSharePage,
   onSend,
   onAbort,
+  queue = null,
+  onClearQueue,
   onSelectModel,
   onSelectThinkingLevel,
   onExecuteQuickCommand,
@@ -153,6 +163,18 @@ export function Composer({
   const lastCompositionEndRef = useRef(0);
   const submittingRef = useRef(false);
   const prevSessionKeyRef = useRef(sessionKey);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const selectedSessionRefsRef = useRef(selectedSessionRefs);
+  selectedSessionRefsRef.current = selectedSessionRefs;
+  const prevUnlockedRef = useRef(false);
+
+  useEffect(() => {
+    if (composerUnlocked && !prevUnlockedRef.current) {
+      textareaRef.current?.focus();
+    }
+    prevUnlockedRef.current = composerUnlocked;
+  }, [composerUnlocked]);
 
   useEffect(() => {
     if (prevSessionKeyRef.current !== sessionKey) {
@@ -279,6 +301,7 @@ export function Composer({
   const canSend = canSubmitWithSessionRefs({
     composerUnlocked,
     isStreaming,
+    allowStreaming: true,
     draft,
     refs: selectedSessionRefs,
   });
@@ -292,12 +315,35 @@ export function Composer({
         ? t(locale, "placeholderError")
         : !composerUnlocked
           ? t(locale, "placeholderConnecting")
-          : t(locale, "placeholder");
+          : isStreaming
+            ? t(locale, "placeholderStreaming")
+            : t(locale, "placeholder");
 
-  const submitText = async (rawText: string) => {
+  const restoreFailedSubmission = (
+    submitSessionKey: string | undefined,
+    prevDraft: string,
+    prevRefs: SelectedSessionRef[],
+  ) => {
+    if (prevSessionKeyRef.current !== submitSessionKey) return;
+    if (draftRef.current === "" && prevDraft) {
+      setDraft(prevDraft);
+      setCaretPos(prevDraft.length);
+    }
+    if (selectedSessionRefsRef.current.length === 0 && prevRefs.length > 0) {
+      setSelectedSessionRefs(prevRefs);
+    }
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
+
+  const submitText = async (
+    rawText: string,
+    explicitMode?: "prompt" | QueuedPromptMode,
+  ) => {
     const trimmed = rawText.trim();
     const refsSnapshot = selectedSessionRefs;
-    if (!composerUnlocked || isStreaming || submittingRef.current) return;
+    if (!composerUnlocked || submittingRef.current) return;
     if (!trimmed && refsSnapshot.length === 0) return;
 
     if (refsSnapshot.some((ref) => ref.status === "error")) {
@@ -306,8 +352,14 @@ export function Composer({
     }
 
     const submitSessionKey = prevSessionKeyRef.current;
+    const mode: "prompt" | QueuedPromptMode =
+      explicitMode && (explicitMode !== "prompt" || !isStreaming)
+        ? explicitMode
+        : isStreaming
+          ? "steer"
+          : "prompt";
 
-    if (trimmed && refsSnapshot.length === 0) {
+    if (mode === "prompt" && trimmed && refsSnapshot.length === 0) {
       const quick = matchFrontendQuickCommand(trimmed, availableCommands);
       if (quick && onExecuteQuickCommand) {
         setDraft("");
@@ -326,24 +378,30 @@ export function Composer({
       setSlashDismissedFor(null);
       setHashDismissedFor(null);
       setComposerNotice(null);
-      onSend(trimmed, undefined);
+      const sent = await onSend(trimmed, undefined, mode);
+      if (sent === false) {
+        restoreFailedSubmission(submitSessionKey, rawText, []);
+      }
       return;
     }
 
     submittingRef.current = true;
     const resolvedSummaries: SessionReferenceSummary[] = [];
+    const resolvedRefs: SelectedSessionRef[] = [];
     const failedPaths = new Set<string>();
     let firstFailedTitle = "";
     try {
       for (const ref of refsSnapshot) {
         if (ref.summary) {
           resolvedSummaries.push(ref.summary);
+          resolvedRefs.push(ref);
           pendingSummariesRef.current.delete(ref.path);
           continue;
         }
         const inflight = pendingSummariesRef.current.get(ref.path);
         if (!inflight) {
           failedPaths.add(ref.path);
+          resolvedRefs.push(ref);
           if (!firstFailedTitle) firstFailedTitle = ref.title;
           continue;
         }
@@ -360,8 +418,15 @@ export function Composer({
         }
         if (fetched) {
           resolvedSummaries.push(fetched);
+          resolvedRefs.push({
+            ...ref,
+            status: "ready",
+            title: fetched.title || ref.title,
+            summary: fetched,
+          });
         } else {
           failedPaths.add(ref.path);
+          resolvedRefs.push(ref);
           if (!firstFailedTitle) firstFailedTitle = ref.title;
         }
       }
@@ -394,12 +459,28 @@ export function Composer({
 
     const visibleText =
       trimmed || refsSnapshot.map((ref) => `#${ref.title}`).join(" ");
-    onSend(visibleText, resolvedSummaries);
+    const sent = await onSend(visibleText, resolvedSummaries, mode);
+    if (sent === false) {
+      restoreFailedSubmission(submitSessionKey, rawText, resolvedRefs);
+    }
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = (mode?: "prompt" | QueuedPromptMode) => {
     if (!canSend) return;
-    void submitText(draft);
+    void submitText(draft, mode);
+  };
+
+  const handleClearQueueClick = async () => {
+    if (!onClearQueue) return;
+    const cleared = await onClearQueue();
+    if (cleared && draftRef.current === "") {
+      const combined = [...cleared.steering, ...cleared.followUp].join("\n");
+      if (combined) {
+        setDraft(combined);
+        setCaretPos(combined.length);
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      }
+    }
   };
 
   const applySelectedHash = (index: number) => {
@@ -511,6 +592,9 @@ export function Composer({
       {
         key: event.key,
         shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
         isComposing: event.nativeEvent.isComposing,
         keyCode: event.keyCode,
       },
@@ -563,7 +647,16 @@ export function Composer({
         applySelectedHash(action.index);
         return;
       case "send":
-        handleSubmit();
+        handleSubmit("prompt");
+        return;
+      case "sendSteer":
+        handleSubmit("steer");
+        return;
+      case "sendFollowUp":
+        handleSubmit("followUp");
+        return;
+      case "abort":
+        onAbort();
         return;
     }
   };
@@ -573,8 +666,52 @@ export function Composer({
 
   return (
     <div className="shrink-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-3 pt-1">
+      {hasQueuedMessages(queue) && queue && (
+        <div
+          data-slot="composer-queue-bar"
+          className="mb-1.5 flex items-start gap-2 rounded-xl border border-border bg-muted/50 px-2.5 py-1.5 text-[13.5px] text-foreground"
+        >
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            {queue.steering.map((item, idx) => (
+              <div key={`steer-${idx}`} className="flex items-center gap-1.5 min-w-0">
+                <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[12px] font-medium text-primary">
+                  {t(locale, "queueSteerTag")}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                  {item}
+                </span>
+              </div>
+            ))}
+            {queue.followUp.map((item, idx) => (
+              <div key={`follow-${idx}`} className="flex items-center gap-1.5 min-w-0">
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[12px] font-medium text-muted-foreground">
+                  {t(locale, "queueFollowUpTag")}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                  {item}
+                </span>
+              </div>
+            ))}
+          </div>
+          {onClearQueue && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => void handleClearQueueClick()}
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                  aria-label={t(locale, "queueClear")}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">{t(locale, "queueClear")}</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+      )}
       {displayedNotice && (
-        <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
+        <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[14px] text-amber-900 dark:text-amber-200">
           <span className="min-w-0 flex-1">{displayedNotice}</span>
           {(composerNotice !== null || onDismissNotice) && (
             <button
@@ -596,7 +733,7 @@ export function Composer({
           <button
             type="button"
             onClick={() => onToggleSharePage(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground shadow-2xs transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[14px] text-muted-foreground shadow-2xs transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
           >
             <RotateCcw className="h-3 w-3 shrink-0" />
             <span>{t(locale, "sharePageRestore")}</span>
@@ -641,11 +778,11 @@ export function Composer({
                       /{command.name}
                     </span>
                     {command.description && (
-                      <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+                      <span className="min-w-0 flex-1 truncate text-[14px] text-muted-foreground">
                         {command.description}
                       </span>
                     )}
-                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[13px] text-muted-foreground">
                       {t(locale, SLASH_SOURCE_KEYS[command.source])}
                     </span>
                   </button>
@@ -699,7 +836,7 @@ export function Composer({
                       {title}
                     </span>
                     {relTime && (
-                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                      <span className="shrink-0 text-[13px] text-muted-foreground">
                         {relTime}
                       </span>
                     )}
@@ -730,13 +867,13 @@ export function Composer({
                     <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   )}
                   <span
-                    className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground/90"
+                    className="min-w-0 flex-1 truncate text-[14.5px] font-medium text-foreground/90"
                     title={pageContext.url}
                   >
                     {pageContext.title || pageContext.url}
                   </span>
                   {pageContext.restricted && (
-                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[13px] text-muted-foreground">
                       {t(locale, "restrictedPage")}
                     </span>
                   )}
@@ -759,11 +896,11 @@ export function Composer({
 
                 {selectionText && (
                   <div className="flex items-center gap-2 border-l-2 border-dashed border-muted-foreground/45 pl-2">
-                    <p className="min-w-0 flex-1 truncate text-[11px] font-normal italic text-muted-foreground">
+                    <p className="min-w-0 flex-1 truncate text-[14px] font-normal italic text-muted-foreground">
                       {selectionText}
                     </p>
                     {pageContext.selectionTruncated && (
-                      <span className="shrink-0 text-[10px] font-normal text-muted-foreground/80">
+                      <span className="shrink-0 text-[13px] font-normal text-muted-foreground/80">
                         {t(locale, "selectionTruncated")}
                       </span>
                     )}
@@ -779,7 +916,7 @@ export function Composer({
                     key={ref.path}
                     data-slot="session-reference-chip"
                     className={cn(
-                      "inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] text-foreground/90",
+                      "inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[14px] text-foreground/90",
                       ref.status === "error" && "border-destructive/40 text-destructive",
                     )}
                     title={
@@ -897,7 +1034,7 @@ export function Composer({
                               {model.name ?? model.id}
                             </div>
                             {model.provider && (
-                              <div className="truncate text-[10px] text-muted-foreground">
+                              <div className="truncate text-[13px] text-muted-foreground">
                                 {model.provider}
                               </div>
                             )}
@@ -974,20 +1111,54 @@ export function Composer({
           </div>
 
           {isStreaming ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <InputGroupButton
-                  size="icon-sm"
-                  variant="default"
-                  onClick={onAbort}
-                  className="h-7 w-7 shrink-0 rounded-full"
-                  aria-label={t(locale, "stop")}
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                </InputGroupButton>
-              </TooltipTrigger>
-              <TooltipContent side="top">{t(locale, "stop")}</TooltipContent>
-            </Tooltip>
+            <div className="flex items-center gap-1">
+              {canSend && (
+                <>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <InputGroupButton
+                        size="icon-sm"
+                        variant="ghost"
+                        onClick={() => handleSubmit("followUp")}
+                        className="h-7 w-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                        aria-label={t(locale, "followUpSend")}
+                      >
+                        <ListPlus className="h-3.5 w-3.5" />
+                      </InputGroupButton>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{t(locale, "followUpSend")}</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <InputGroupButton
+                        size="icon-sm"
+                        variant="secondary"
+                        onClick={() => handleSubmit("steer")}
+                        className="h-7 w-7 shrink-0 rounded-full"
+                        aria-label={t(locale, "steerSend")}
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </InputGroupButton>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{t(locale, "steerSend")}</TooltipContent>
+                  </Tooltip>
+                </>
+              )}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <InputGroupButton
+                    size="icon-sm"
+                    variant="default"
+                    onClick={onAbort}
+                    className="h-7 w-7 shrink-0 rounded-full"
+                    aria-label={t(locale, "stop")}
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                  </InputGroupButton>
+                </TooltipTrigger>
+                <TooltipContent side="top">{t(locale, "stop")}</TooltipContent>
+              </Tooltip>
+            </div>
           ) : (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -995,7 +1166,7 @@ export function Composer({
                   size="icon-sm"
                   variant="default"
                   disabled={!canSend}
-                  onClick={handleSubmit}
+                  onClick={() => handleSubmit("prompt")}
                   className="h-7 w-7 shrink-0 rounded-full"
                   aria-label={t(locale, "send")}
                 >

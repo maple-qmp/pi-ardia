@@ -28,6 +28,7 @@ import { samePath } from "../shared/paths.ts";
 import { LOOPBACK_IP, isLoopbackAddress } from "./bind.ts";
 import {
   ConfigStore,
+  buildArdiaEnvironmentPrompt,
   ensureWorkspaceDir,
   readThinkingSettings,
   resolveDefaultWorkspaceDir,
@@ -581,13 +582,26 @@ export async function startBridge(
     ): PiProcess => {
       const modelArgs =
         modelArgsOverride ?? (sessionPath ? sessionModelArgs(sessionPath, sessionDir) : []);
+      const envPrompt = buildArdiaEnvironmentPrompt({
+        cwd,
+        isDefaultWorkspace: samePath(cwd, getDefaultWorkspaceDir()),
+      });
       const args = [
+        "--append-system-prompt",
+        envPrompt,
         ...options.piArgs,
         ...(sessionPath ? ["--session", sessionPath] : []),
         ...modelArgs,
       ];
       processEnded = false;
-      lastPiCommandLine = `${piCommand} --mode rpc ${args.join(" ")}`.trim();
+      const displayArgs = [
+        "--append-system-prompt",
+        "<pi-ardia-env>",
+        ...options.piArgs,
+        ...(sessionPath ? ["--session", sessionPath] : []),
+        ...modelArgs,
+      ];
+      lastPiCommandLine = `${piCommand} --mode rpc ${displayArgs.join(" ")}`.trim();
       const proc = new PiProcess(
         piCommand,
         {

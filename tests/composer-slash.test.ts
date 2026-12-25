@@ -269,3 +269,105 @@ test("Composer renders upward slash command listbox when initialDraft starts wit
   assert.ok(html.includes("/compact"));
   assert.ok(html.includes("/reload"));
 });
+
+test("resolveComposerKeyAction supports steer, followUp, and Escape abort while streaming", () => {
+  const streamingState = {
+    now: 10_000,
+    lastCompositionEndAt: 0,
+    isStreaming: true,
+    slash: { open: false, index: 0, items: [] },
+    hash: { open: false, index: 0, items: [] },
+    value: "adjust course",
+  };
+  const baseEvt = { shiftKey: false, isComposing: false, keyCode: 0 };
+
+  assert.deepEqual(
+    resolveComposerKeyAction({ ...baseEvt, key: "Enter" }, streamingState),
+    { type: "sendSteer" },
+  );
+  assert.deepEqual(
+    resolveComposerKeyAction({ ...baseEvt, key: "Enter", altKey: true }, streamingState),
+    { type: "sendFollowUp" },
+  );
+  assert.deepEqual(
+    resolveComposerKeyAction({ ...baseEvt, key: "Enter", metaKey: true }, streamingState),
+    { type: "sendFollowUp" },
+  );
+  assert.deepEqual(
+    resolveComposerKeyAction({ ...baseEvt, key: "Enter", shiftKey: true }, streamingState),
+    { type: "native" },
+  );
+  assert.deepEqual(
+    resolveComposerKeyAction({ ...baseEvt, key: "Escape" }, streamingState),
+    { type: "abort" },
+  );
+});
+
+test("Composer SSR renders queue bar and steer/follow-up controls while streaming", async (t) => {
+  const cacheRoot = resolve("node_modules/.cache");
+  mkdirSync(cacheRoot, { recursive: true });
+  const dir = mkdtempSync(join(cacheRoot, "pi-ardia-queue-ui-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const { Composer } = await bundleAndImport<{
+    Composer: ComponentType<{
+      locale: LocaleId;
+      phase: ConnectionPhase;
+      composerUnlocked: boolean;
+      isStreaming: boolean;
+      pageContext: BrowserPageContext | null;
+      sharePage: boolean;
+      currentModel: ModelDescriptor | null;
+      availableModels: ModelDescriptor[];
+      thinkingLevel: string;
+      availableThinkingLevels: string[];
+      initialDraft?: string;
+      queue?: { steering: string[]; followUp: string[] } | null;
+      onToggleSharePage: (enabled: boolean) => void;
+      onSend: (text: string) => void;
+      onAbort: () => void;
+      onClearQueue?: () => void;
+      onSelectModel: (model: ModelDescriptor) => void;
+      onSelectThinkingLevel: (level: string) => void;
+    }>;
+  }>(dir, "src/sidepanel/components/Composer.tsx", "composer-queue");
+
+  const { TooltipProvider } = await bundleAndImport<{
+    TooltipProvider: ComponentType<{ children?: ReactNode }>;
+  }>(dir, "src/sidepanel/components/ui/tooltip.tsx", "tooltip-queue");
+
+  const html = renderToStaticMarkup(
+    createElement(
+      TooltipProvider,
+      null,
+      createElement(Composer, {
+        locale: "zh-CN",
+        phase: "connected",
+        composerUnlocked: true,
+        isStreaming: true,
+        pageContext: null,
+        sharePage: false,
+        currentModel: null,
+        availableModels: [],
+        thinkingLevel: "off",
+        availableThinkingLevels: [],
+        initialDraft: "先改测试",
+        queue: { steering: ["聚焦核心模块"], followUp: ["完成后总结"] },
+        onToggleSharePage: () => {},
+        onSend: () => {},
+        onAbort: () => {},
+        onClearQueue: () => {},
+        onSelectModel: () => {},
+        onSelectThinkingLevel: () => {},
+      }),
+    ),
+  );
+
+  assert.ok(html.includes('data-slot="composer-queue-bar"'));
+  assert.ok(html.includes("聚焦核心模块"));
+  assert.ok(html.includes("完成后总结"));
+  assert.ok(html.includes('aria-label="插话发送 (Enter)"'));
+  assert.ok(html.includes('aria-label="排队发送 (⌥/⌘+Enter)"'));
+  assert.ok(html.includes('aria-label="停止生成"'));
+  assert.ok(html.includes('aria-label="清空队列"'));
+});

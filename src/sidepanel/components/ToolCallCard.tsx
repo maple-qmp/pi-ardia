@@ -136,8 +136,8 @@ export function ToolCallCard({
       )}
     >
       <TraceCollapsible open={open} onOpenChange={setOpen}>
-        <TraceCollapsibleTrigger className="w-full justify-between text-[11.5px]">
-          <TraceLine status={traceStatus} className="w-full gap-1.5 text-[11.5px]">
+        <TraceCollapsibleTrigger className="w-full justify-between text-[14.5px]">
+          <TraceLine status={traceStatus} className="w-full gap-1.5 text-[14.5px]">
             <TraceIcon className="[&_svg:not([class*='size-'])]:size-3.5">
               <StatusIcon
                 className={cn(
@@ -149,10 +149,10 @@ export function ToolCallCard({
                 )}
               />
             </TraceIcon>
-            <TraceTitle className="flex-1 font-mono text-[11.5px]">
+            <TraceTitle className="flex-1 font-mono text-[14.5px]">
               <span className="font-semibold text-foreground">{summary.name}</span>
               {summary.args && (
-                <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
+                <span className="ml-1.5 text-[14px] font-normal text-muted-foreground">
                   {summary.args}
                 </span>
               )}
@@ -161,7 +161,7 @@ export function ToolCallCard({
               <span
                 data-slot="tool-status-badge"
                 className={cn(
-                  "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                  "shrink-0 rounded-full px-1.5 py-0.5 text-[13px] font-medium leading-none",
                   isAbortedInFlight && "bg-muted text-muted-foreground",
                   isInFlight && !isAbortedInFlight && "bg-muted text-muted-foreground",
                   tool.status === "error" && "bg-destructive/15 text-destructive",
@@ -171,21 +171,21 @@ export function ToolCallCard({
               </span>
             )}
             {duration && (
-              <TraceDescription className="font-mono text-[10px]">
+              <TraceDescription className="font-mono text-[13px]">
                 {duration}
               </TraceDescription>
             )}
           </TraceLine>
         </TraceCollapsibleTrigger>
 
-        <TraceCollapsibleContent className="ml-[calc(--spacing(2)-1px)] pl-3 pr-0.5 text-[11px]">
+        <TraceCollapsibleContent className="ml-[calc(--spacing(2)-1px)] pl-3 pr-0.5 text-[14px]">
           <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
             {tool.args && (
               <div>
-                <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                <div className="mb-1 text-[13px] font-medium uppercase tracking-wide text-muted-foreground">
                   {t(locale, "toolArguments")}
                 </div>
-                <pre className="max-h-36 overflow-auto rounded-lg border border-border bg-card p-2 font-mono text-[11px] leading-relaxed text-foreground">
+                <pre className="max-h-36 overflow-auto rounded-lg border border-border bg-card p-2 font-mono text-[14px] leading-relaxed text-foreground">
                   {formatArgs(tool.args)}
                 </pre>
               </div>
@@ -193,10 +193,10 @@ export function ToolCallCard({
 
             {tool.diff && (
               <div>
-                <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                <div className="mb-1 text-[13px] font-medium uppercase tracking-wide text-muted-foreground">
                   {t(locale, "toolDiff")}
                 </div>
-                <pre className="max-h-48 overflow-auto rounded-lg border border-border bg-card p-2 font-mono text-[11px] leading-relaxed text-foreground">
+                <pre className="max-h-48 overflow-auto rounded-lg border border-border bg-card p-2 font-mono text-[14px] leading-relaxed text-foreground">
                   {tool.diff}
                 </pre>
               </div>
@@ -204,14 +204,14 @@ export function ToolCallCard({
 
             <div>
               <div className="mb-1 flex items-center justify-between">
-                <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                <span className="text-[13px] font-medium uppercase tracking-wide text-muted-foreground">
                   {t(locale, "toolOutput")}
                 </span>
                 {tool.output && (
                   <button
                     type="button"
                     onClick={() => void handleCopy(tool.output ?? "")}
-                    className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[13px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
                   >
                     {copied ? (
                       <>
@@ -230,7 +230,7 @@ export function ToolCallCard({
               {tool.output ? (
                 <pre
                   className={cn(
-                    "max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-card p-2 font-mono text-[11px] leading-relaxed",
+                    "max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-card p-2 font-mono text-[14px] leading-relaxed",
                     tool.status === "error"
                       ? "text-destructive"
                       : "text-foreground/90",

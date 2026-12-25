@@ -115,7 +115,7 @@ export function SessionDeleteControls({
           }}
           aria-label={t(locale, "confirmDeleteSession")}
           title={t(locale, "confirmDeleteSession")}
-          className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10px] font-medium text-destructive transition-colors hover:bg-destructive/15 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+          className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[13px] font-medium text-destructive transition-colors hover:bg-destructive/15 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
         >
           <Check className="h-3 w-3 shrink-0" />
           <span>{t(locale, "confirm")}</span>
@@ -142,7 +142,7 @@ export function SessionDeleteControls({
       {relTime && (
         <span
           className={cn(
-            "shrink-0 whitespace-nowrap text-[10px] text-muted-foreground transition-opacity",
+            "shrink-0 whitespace-nowrap text-[13px] text-muted-foreground transition-opacity",
             canDelete &&
               "group-hover/session:opacity-0 group-focus-within/session:opacity-0",
           )}
@@ -350,7 +350,7 @@ export function Header({
             <Button
               variant="ghost"
               size="sm"
-              className="h-7 gap-1 px-1.5 text-[11px] font-medium"
+              className="h-7 gap-1 px-1.5 text-[14px] font-medium"
               onClick={onToggleLocale}
               aria-label={t(locale, "language")}
             >

@@ -38,7 +38,7 @@ export function ExtensionInteractionCard({
               {interaction.title || t(locale, "interactionRequired")}
             </div>
             {interaction.message && (
-              <p className="mt-0.5 whitespace-pre-wrap break-words text-[11.5px] text-muted-foreground">
+              <p className="mt-0.5 whitespace-pre-wrap break-words text-[14.5px] text-muted-foreground">
                 {interaction.message}
               </p>
             )}
@@ -71,7 +71,7 @@ export function ExtensionInteractionCard({
                   key={option}
                   type="button"
                   onClick={() => onRespond({ id: interaction.id, value: option })}
-                  className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-accent cursor-pointer"
+                  className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-left text-[14.5px] transition-colors hover:bg-accent cursor-pointer"
                 >
                   {option}
                 </button>
@@ -96,7 +96,7 @@ export function ExtensionInteractionCard({
                   onChange={(e) => setInputValue(e.target.value)}
                   placeholder={interaction.placeholder ?? t(locale, "interactionInputPlaceholder")}
                   rows={3}
-                  className="block w-full resize-y rounded-lg border border-border bg-card px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-ring/50"
+                  className="block w-full resize-y rounded-lg border border-border bg-card px-2.5 py-1.5 text-[15px] text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-ring/50"
                 />
               ) : (
                 <input
@@ -104,7 +104,7 @@ export function ExtensionInteractionCard({
                   value={inputValue}
                   onChange={(e) => setInputValue(e.target.value)}
                   placeholder={interaction.placeholder ?? t(locale, "interactionInputPlaceholder")}
-                  className="block w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-ring/50"
+                  className="block w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-[15px] text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:ring-2 focus:ring-ring/50"
                 />
               )}
               <div className="flex items-center gap-1.5">

@@ -18,6 +18,7 @@ type MessageListModule = {
     hideThinkingBlock: boolean;
     composerUnlocked?: boolean;
     isStreaming?: boolean;
+    compacting?: boolean;
     onEditFromHere?: (messageId: string) => void;
     onRetryMessage?: (assistantMessageId: string) => void;
   }>;
@@ -718,7 +719,7 @@ test("ThinkingBlock and ToolCallCard render cohesive collapsible cards with prev
         {
           id: "u1",
           role: "user",
-          text: "Check files",
+          text: "Plan",
           thinking: "",
           toolCalls: [],
           timestamp: now,
@@ -730,6 +731,23 @@ test("ThinkingBlock and ToolCallCard render cohesive collapsible cards with prev
           thinking: "## **Plan**: inspect `src/main.ts`\nmore details",
           thinkingDone: true,
           thinkingDurationMs: 2400,
+          toolCalls: [],
+          timestamp: now + 500,
+          streaming: false,
+        },
+        {
+          id: "u2",
+          role: "user",
+          text: "Run",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now + 900,
+        },
+        {
+          id: "a2",
+          role: "assistant",
+          text: "",
+          thinking: "",
           toolCalls: [
             {
               id: "t-run",
@@ -737,6 +755,24 @@ test("ThinkingBlock and ToolCallCard render cohesive collapsible cards with prev
               args: '{"command":"npm test"}',
               status: "running",
             },
+          ],
+          timestamp: now + 1000,
+          streaming: false,
+        },
+        {
+          id: "u3",
+          role: "user",
+          text: "Read missing",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now + 1400,
+        },
+        {
+          id: "a3",
+          role: "assistant",
+          text: "",
+          thinking: "",
+          toolCalls: [
             {
               id: "t-err",
               name: "read",
@@ -746,11 +782,19 @@ test("ThinkingBlock and ToolCallCard render cohesive collapsible cards with prev
               durationMs: 18,
             },
           ],
-          timestamp: now + 1000,
+          timestamp: now + 1500,
           streaming: false,
         },
         {
-          id: "a2",
+          id: "u4",
+          role: "user",
+          text: "Abort",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now + 1900,
+        },
+        {
+          id: "a4",
           role: "assistant",
           text: "",
           thinking: "",
@@ -783,11 +827,34 @@ test("ThinkingBlock and ToolCallCard render cohesive collapsible cards with prev
   assert.ok(html.includes("失败"), "errored tool card shows error status badge");
   assert.ok(html.includes("18ms"), "settled tool card shows duration");
   assert.ok(html.includes("已中止"), "aborted tool card shows stopped status instead of spinner");
-  // Errored tool card auto-expands so failure output is never hidden; non-error cards stay collapsed.
+  // All completed tool cards (including errored ones) stay collapsed by default until expanded.
   const toolCardChunks = html.split('data-slot="tool-call-card"').slice(1);
   assert.equal(toolCardChunks.length, 3);
   assert.ok(toolCardChunks[0]!.includes('data-state="closed"'));
-  assert.ok(toolCardChunks[1]!.includes('data-state="open"'));
-  assert.ok(toolCardChunks[1]!.includes("ENOENT"));
+  assert.ok(toolCardChunks[1]!.includes('data-state="closed"'));
+  assert.ok(toolCardChunks[1]!.includes("失败"));
   assert.ok(toolCardChunks[2]!.includes('data-state="closed"'));
+
+  const compactingHtml = renderToStaticMarkup(
+    createElement(MessageList, {
+      sessionKey: "cards-compacting",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Continue",
+          thinking: "",
+          toolCalls: [],
+          timestamp: now,
+        },
+      ],
+      locale: "zh-CN",
+      hideThinkingBlock: false,
+      composerUnlocked: true,
+      isStreaming: true,
+      compacting: true,
+    }),
+  );
+  assert.ok(compactingHtml.includes('data-slot="compacting-banner"'));
+  assert.ok(compactingHtml.includes("正在压缩会话上下文"));
 });

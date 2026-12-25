@@ -24,6 +24,9 @@ export function showCompletionMenu(
 export interface ComposerKeyInput {
   key: string;
   shiftKey: boolean;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
   isComposing: boolean;
   keyCode: number;
 }
@@ -54,7 +57,10 @@ export type ComposerKeyAction =
   | { type: "selectHash"; index: number }
   | { type: "closeHash" }
   | { type: "applyHash"; index: number }
-  | { type: "send" };
+  | { type: "send" }
+  | { type: "sendSteer" }
+  | { type: "sendFollowUp" }
+  | { type: "abort" };
 
 export function resolveComposerKeyAction(
   event: ComposerKeyInput,
@@ -113,7 +119,15 @@ export function resolveComposerKeyAction(
   }
 
   if (enterKey) {
+    if (state.isStreaming) {
+      const queueFollowUp = Boolean(event.altKey || event.ctrlKey || event.metaKey);
+      return { type: queueFollowUp ? "sendFollowUp" : "sendSteer" };
+    }
     return { type: "send" };
+  }
+
+  if (state.isStreaming && menusTakeKeys && event.key === "Escape") {
+    return { type: "abort" };
   }
 
   return { type: "native" };

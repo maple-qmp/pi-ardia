@@ -149,10 +149,11 @@ export function isCurrentSummaryFetch(args: {
 export function canSubmitWithSessionRefs(args: {
   composerUnlocked: boolean;
   isStreaming: boolean;
+  allowStreaming?: boolean;
   draft: string;
   refs: readonly { status: "loading" | "ready" | "error" }[];
 }): boolean {
-  if (!args.composerUnlocked || args.isStreaming) return false;
+  if (!args.composerUnlocked || (args.isStreaming && !args.allowStreaming)) return false;
   if (args.refs.some((ref) => ref.status === "error")) return false;
   return args.draft.trim().length > 0 || args.refs.length > 0;
 }

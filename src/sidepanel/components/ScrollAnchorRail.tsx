@@ -145,7 +145,7 @@ export function ScrollAnchorRail({
             {anchor.preview && (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute left-full top-1/2 ml-1.5 hidden max-w-[200px] -translate-y-1/2 truncate rounded-md border border-border bg-popover px-2 py-0.5 text-[10.5px] font-medium text-popover-foreground shadow-sm group-hover/anchor:block group-focus-visible/anchor:block"
+                className="pointer-events-none absolute left-full top-1/2 ml-1.5 hidden max-w-[200px] -translate-y-1/2 truncate rounded-md border border-border bg-popover px-2 py-0.5 text-[13.5px] font-medium text-popover-foreground shadow-sm group-hover/anchor:block group-focus-visible/anchor:block"
               >
                 <span className="mr-1 font-mono text-muted-foreground">
                   {String(turnNumber).padStart(2, "0")}

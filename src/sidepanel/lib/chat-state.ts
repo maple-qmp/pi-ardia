@@ -1,5 +1,8 @@
 import { stripBrowserContext } from "../../shared/context-engine.ts";
-import { isOptimisticSkillMatch } from "../../shared/skill-blocks.ts";
+import {
+  isOptimisticSkillMatch,
+  summarizeUserMessageText,
+} from "../../shared/skill-blocks.ts";
 import type { RpcEvent } from "../../shared/protocol.ts";
 
 export type ToolStatus = "pending" | "running" | "success" | "error";
@@ -53,6 +56,13 @@ export interface PendingExtensionInteraction {
   prefill?: string;
 }
 
+export interface PendingMessageQueue {
+  /** Steering messages delivered after the current tool batch, before the next LLM call. */
+  steering: string[];
+  /** Follow-up messages delivered only once the agent has fully finished. */
+  followUp: string[];
+}
+
 export interface ChatState {
   messages: ChatMessage[];
   isStreaming: boolean;
@@ -61,6 +71,25 @@ export interface ChatState {
   pendingInteraction?: PendingExtensionInteraction | null;
   loadErrors: string[];
   systemNotice: string | null;
+  /** Pending steer / follow-up queue mirrored from pi `queue_update`. */
+  queue?: PendingMessageQueue | null;
+  /** True while pi is compacting session context (`compaction_start` → `compaction_end`). */
+  compacting?: boolean;
+}
+
+function normalizeQueueList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const text = summarizeUserMessageText(stripBrowserContext(item)).trim();
+    if (text) out.push(text);
+  }
+  return out;
+}
+
+export function hasQueuedMessages(queue: PendingMessageQueue | null | undefined): boolean {
+  return Boolean(queue && (queue.steering.length > 0 || queue.followUp.length > 0));
 }
 
 let nextLocalId = 1;
@@ -85,12 +114,15 @@ export function resetStreamingState(state: ChatState): ChatState {
     state.pendingToolStarts !== undefined &&
     Object.keys(state.pendingToolStarts).length > 0;
   const hasPendingInteraction = Boolean(state.pendingInteraction);
+  const hasQueue = hasQueuedMessages(state.queue);
   if (
     !state.isStreaming &&
     !state.activeStream &&
     !hasStreamingMessage &&
     !hasPendingTools &&
-    !hasPendingInteraction
+    !hasPendingInteraction &&
+    !hasQueue &&
+    !state.compacting
   ) {
     return state;
   }
@@ -100,6 +132,8 @@ export function resetStreamingState(state: ChatState): ChatState {
     activeStream: null,
     pendingToolStarts: undefined,
     pendingInteraction: null,
+    queue: null,
+    compacting: false,
     messages: hasStreamingMessage
       ? state.messages.map((msg) => {
           if (!msg.streaming) return msg;
@@ -415,6 +449,23 @@ function appendSystemNote(
 
 export function applyRpcEvent(state: ChatState, evt: RpcEvent): ChatState {
   switch (evt.type) {
+    case "queue_update": {
+      const queue: PendingMessageQueue = {
+        steering: normalizeQueueList(evt.steering),
+        followUp: normalizeQueueList(evt.followUp),
+      };
+      if (!hasQueuedMessages(queue)) {
+        return hasQueuedMessages(state.queue) ? { ...state, queue: null } : state;
+      }
+      return { ...state, queue };
+    }
+
+    case "compaction_start":
+      return state.compacting ? state : { ...state, compacting: true };
+
+    case "compaction_end":
+      return state.compacting ? { ...state, compacting: false } : state;
+
     case "agent_start":
     case "turn_start":
       return state.isStreaming ? state : { ...state, isStreaming: true };

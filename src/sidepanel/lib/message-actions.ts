@@ -351,6 +351,7 @@ export async function executeRetryTurn(params: {
   userMessageId: string;
   editFromHere: (messageId: string) => Promise<{
     ok: boolean;
+    rawText?: string;
     reason?: "busy" | "entry_not_found" | "cancelled" | "branch_failed";
     resyncNeeded?: boolean;
   }>;
@@ -358,11 +359,11 @@ export async function executeRetryTurn(params: {
     forked: boolean;
     reason?: "busy" | "entry_not_found" | "cancelled" | "fork_failed";
   }>;
-  sendPrompt: () => Promise<void> | void;
+  sendPrompt: (opts?: { rawText?: string }) => Promise<void> | void;
 }): Promise<RetryTurnOutcome> {
   const inSession = await params.editFromHere(params.userMessageId);
   if (inSession.ok) {
-    await params.sendPrompt();
+    await params.sendPrompt(inSession.rawText ? { rawText: inSession.rawText } : undefined);
     return { sent: true };
   }
   if (inSession.reason === "cancelled" || inSession.reason === "busy") {

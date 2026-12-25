@@ -15,7 +15,8 @@ import type { LocaleId } from "../src/shared/protocol.ts";
 
 type ImageCardStatus = "idle" | "loaded" | "error";
 type MarkdownRendererModule = {
-  MarkdownRenderer: ComponentType<{ content: string; locale: LocaleId }>;
+  MarkdownRenderer: ComponentType<{ content: string; locale: LocaleId; streaming?: boolean }>;
+  highlightCodeBlock: (code: string, language: string, streaming?: boolean) => string | null;
   RemoteImageCardView: ComponentType<{
     src?: string;
     alt?: string;
@@ -48,8 +49,13 @@ test("MarkdownRenderer renders safe click-to-load placeholders for HTTPS, blocks
   mkdirSync(cacheRoot, { recursive: true });
   const dir = mkdtempSync(join(cacheRoot, "pi-ardia-md-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const { MarkdownRenderer, RemoteImageCardView, imageCardReducer } =
+  const { MarkdownRenderer, highlightCodeBlock, RemoteImageCardView, imageCardReducer } =
     await loadMarkdownRenderer(dir);
+
+  // Explicit language highlights during streaming; untagged blocks defer auto-detection until streaming ends.
+  assert.equal(highlightCodeBlock("const x = 1;\n", "", true), null);
+  assert.ok(highlightCodeBlock("const x = 1;\n", "", false)?.includes("hljs-"));
+  assert.ok(highlightCodeBlock("const x = 1;\n", "ts", true)?.includes("hljs-"));
 
   const render = (content: string, locale: LocaleId = "en") =>
     renderToStaticMarkup(createElement(MarkdownRenderer, { content, locale }));

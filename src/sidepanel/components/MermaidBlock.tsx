@@ -163,7 +163,7 @@ export function MermaidZoomModal({
       }}
     >
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/90 px-3">
-        <span className="truncate font-mono text-[12px] font-medium text-foreground">
+        <span className="truncate font-mono text-[15px] font-medium text-foreground">
           mermaid
         </span>
 
@@ -182,7 +182,7 @@ export function MermaidZoomModal({
           <button
             type="button"
             onClick={onZoomFit}
-            className={`inline-flex h-6 items-center justify-center rounded border px-1.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex h-6 items-center justify-center rounded border px-1.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
               zoomMode === "fit"
                 ? "border-foreground/30 bg-accent text-foreground"
                 : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -195,7 +195,7 @@ export function MermaidZoomModal({
           <button
             type="button"
             onClick={onZoomReset}
-            className={`inline-flex h-6 min-w-[44px] items-center justify-center rounded border px-1.5 font-mono text-[10.5px] transition-colors cursor-pointer ${
+            className={`inline-flex h-6 min-w-[44px] items-center justify-center rounded border px-1.5 font-mono text-[13.5px] transition-colors cursor-pointer ${
               zoomMode === "manual"
                 ? "border-foreground/30 bg-accent text-foreground"
                 : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -222,7 +222,7 @@ export function MermaidZoomModal({
           <button
             type="button"
             onClick={onCopy}
-            className="inline-flex h-6 items-center gap-1 rounded border border-border bg-background px-2 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+            className="inline-flex h-6 items-center gap-1 rounded border border-border bg-background px-2 text-[13.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
             aria-label={t(locale, "mermaidCopySource")}
           >
             {copied ? (
@@ -304,22 +304,22 @@ export function MermaidBlockView({
       data-mermaid-view={state.viewMode}
       className="my-2 overflow-hidden rounded-xl border border-border bg-muted/40"
     >
-      <div className="flex h-8 items-center justify-between gap-2 border-b border-border bg-muted/75 px-2.5 text-[11px] text-muted-foreground">
+      <div className="flex h-8 items-center justify-between gap-2 border-b border-border bg-muted/75 px-2.5 text-[14px] text-muted-foreground">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="shrink-0 font-mono lowercase">mermaid</span>
           {state.phase === "streaming" && (
-            <span className="truncate rounded bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="truncate rounded bg-background/70 px-1.5 py-0.5 text-[13px] text-muted-foreground">
               {t(locale, "mermaidStreaming")}
             </span>
           )}
           {state.phase === "rendering" && !hasSvg && (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center gap-1 text-[13px] text-muted-foreground">
               <Loader2 className="h-2.5 w-2.5 animate-spin" />
               <span>{t(locale, "mermaidRendering")}</span>
             </span>
           )}
           {state.phase === "error" && (
-            <span className="inline-flex min-w-0 items-center gap-1 truncate rounded border border-destructive/25 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+            <span className="inline-flex min-w-0 items-center gap-1 truncate rounded border border-destructive/25 bg-destructive/10 px-1.5 py-0.5 text-[13px] font-medium text-destructive">
               <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
               <span className="truncate">{t(locale, "mermaidErrorBadge")}</span>
             </span>
@@ -332,7 +332,7 @@ export function MermaidBlockView({
               <button
                 type="button"
                 onClick={onToggleViewMode}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[13.5px] transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
                 aria-pressed={state.viewMode === "source"}
                 aria-label={
                   state.viewMode === "diagram"
@@ -373,7 +373,7 @@ export function MermaidBlockView({
           <button
             type="button"
             onClick={onCopy}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[13.5px] transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
             aria-label={t(locale, "mermaidCopySource")}
             title={copied ? t(locale, "copied") : t(locale, "mermaidCopySource")}
           >
@@ -395,11 +395,11 @@ export function MermaidBlockView({
       {state.phase === "error" ? (
         <div>
           {state.errorMessage && (
-            <div className="border-b border-destructive/20 bg-destructive/5 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-destructive break-words">
+            <div className="border-b border-destructive/20 bg-destructive/5 px-2.5 py-1.5 font-mono text-[14px] leading-snug text-destructive break-words">
               {state.errorMessage}
             </div>
           )}
-          <pre className="overflow-x-auto p-2.5 font-mono text-[12px] leading-relaxed">
+          <pre className="overflow-x-auto p-2.5 font-mono text-[15px] leading-relaxed">
             <code className="hljs language-mermaid">{trimmedCode}</code>
           </pre>
         </div>
@@ -424,7 +424,7 @@ export function MermaidBlockView({
           />
         </div>
       ) : (
-        <pre className="overflow-x-auto p-2.5 font-mono text-[12px] leading-relaxed">
+        <pre className="overflow-x-auto p-2.5 font-mono text-[15px] leading-relaxed">
           <code className="hljs language-mermaid">{trimmedCode}</code>
         </pre>
       )}
