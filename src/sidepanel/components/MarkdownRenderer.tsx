@@ -33,9 +33,16 @@ function MermaidFenceBlock({
   position?: MarkdownPosition;
   locale: LocaleId;
 }) {
-  const { content } = useContext(MarkdownRenderContext);
+  const { content, streaming } = useContext(MarkdownRenderContext);
   const isClosed = isFencedCodeBlockClosed(content, position);
-  return <MermaidBlock code={code} isClosed={isClosed} locale={locale} />;
+  return (
+    <MermaidBlock
+      code={code}
+      isClosed={isClosed}
+      streaming={streaming}
+      locale={locale}
+    />
+  );
 }
 
 export type ImageCardStatus = "idle" | "loaded" | "error";

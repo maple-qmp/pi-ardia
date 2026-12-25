@@ -460,5 +460,5 @@ body {
   display: block;
   width: 100%;
   height: auto;
-  max-width: none;
+  max-width: none !important;
 }

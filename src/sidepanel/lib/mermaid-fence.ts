@@ -74,11 +74,16 @@ export function isFencedCodeBlockClosed(
   return closeRe.test(lastLine);
 }
 
-export type MermaidBlockPhase = "streaming" | "rendering" | "rendered" | "error";
+export type MermaidBlockPhase =
+  | "streaming"
+  | "unclosed"
+  | "rendering"
+  | "rendered"
+  | "error";
 export type MermaidViewMode = "diagram" | "source";
 export type MermaidZoomMode = "fit" | "manual";
 
-export const MERMAID_ZOOM_MIN = 0.5;
+export const MERMAID_ZOOM_MIN = 0.25;
 export const MERMAID_ZOOM_MAX = 3;
 export const MERMAID_ZOOM_STEP = 0.25;
 
@@ -93,15 +98,15 @@ export interface MermaidBlockState {
 }
 
 export type MermaidBlockAction =
-  | { type: "fence_unclosed" }
+  | { type: "fence_unclosed"; streaming?: boolean }
   | { type: "render_start" }
   | { type: "render_success"; svg: string }
   | { type: "render_error"; errorMessage: string }
   | { type: "set_view_mode"; viewMode: MermaidViewMode }
   | { type: "open_zoom" }
   | { type: "close_zoom" }
-  | { type: "zoom_in" }
-  | { type: "zoom_out" }
+  | { type: "zoom_in"; baseScale?: number }
+  | { type: "zoom_out"; baseScale?: number }
   | { type: "zoom_reset" }
   | { type: "zoom_fit" };
 
@@ -110,9 +115,12 @@ function clampZoom(value: number): number {
   return Math.min(MERMAID_ZOOM_MAX, Math.max(MERMAID_ZOOM_MIN, rounded));
 }
 
-export function createInitialMermaidState(isClosed: boolean): MermaidBlockState {
+export function createInitialMermaidState(
+  isClosed: boolean,
+  streaming = false,
+): MermaidBlockState {
   return {
-    phase: isClosed ? "rendering" : "streaming",
+    phase: isClosed ? "rendering" : streaming ? "streaming" : "unclosed",
     viewMode: "diagram",
     svg: null,
     errorMessage: null,
@@ -130,7 +138,7 @@ export function mermaidBlockReducer(
     case "fence_unclosed":
       return {
         ...state,
-        phase: "streaming",
+        phase: action.streaming ? "streaming" : "unclosed",
         svg: null,
         errorMessage: null,
         zoomOpen: false,
@@ -181,18 +189,36 @@ export function mermaidBlockReducer(
         ...state,
         zoomOpen: false,
       };
-    case "zoom_in":
+    case "zoom_in": {
+      const nextScale =
+        state.zoomMode === "fit" &&
+        typeof action.baseScale === "number" &&
+        Number.isFinite(action.baseScale)
+          ? clampZoom(
+              Math.ceil((action.baseScale + 0.01) / MERMAID_ZOOM_STEP) * MERMAID_ZOOM_STEP,
+            )
+          : clampZoom(state.zoomScale + MERMAID_ZOOM_STEP);
       return {
         ...state,
         zoomMode: "manual",
-        zoomScale: clampZoom(state.zoomScale + MERMAID_ZOOM_STEP),
+        zoomScale: nextScale,
       };
-    case "zoom_out":
+    }
+    case "zoom_out": {
+      const nextScale =
+        state.zoomMode === "fit" &&
+        typeof action.baseScale === "number" &&
+        Number.isFinite(action.baseScale)
+          ? clampZoom(
+              Math.floor((action.baseScale - 0.01) / MERMAID_ZOOM_STEP) * MERMAID_ZOOM_STEP,
+            )
+          : clampZoom(state.zoomScale - MERMAID_ZOOM_STEP);
       return {
         ...state,
         zoomMode: "manual",
-        zoomScale: clampZoom(state.zoomScale - MERMAID_ZOOM_STEP),
+        zoomScale: nextScale,
       };
+    }
     case "zoom_reset":
       return {
         ...state,
@@ -215,6 +241,7 @@ export type MermaidRenderFn = (code: string, theme: ResolvedTheme) => Promise<st
 export interface MermaidSyncInput {
   code: string;
   isClosed: boolean;
+  streaming?: boolean;
   theme: ResolvedTheme;
 }
 
@@ -248,13 +275,13 @@ export function createMermaidLifecycleRunner(
   let disposed = false;
 
   return {
-    async sync({ code, isClosed, theme }: MermaidSyncInput): Promise<void> {
+    async sync({ code, isClosed, streaming = false, theme }: MermaidSyncInput): Promise<void> {
       if (disposed) return;
 
       if (!isClosed) {
         seq += 1;
         lastSucceededKey = null;
-        dispatch({ type: "fence_unclosed" });
+        dispatch({ type: "fence_unclosed", streaming: Boolean(streaming) });
         return;
       }
 

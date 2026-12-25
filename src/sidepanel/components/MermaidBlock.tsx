@@ -22,6 +22,7 @@ import {
   createMermaidLifecycleRunner,
   mermaidBlockReducer,
   type MermaidBlockState,
+  type MermaidLifecycleController,
   type MermaidRenderFn,
 } from "../lib/mermaid-fence.ts";
 import {
@@ -52,8 +53,8 @@ export interface MermaidZoomModalProps {
   zoomScale: number;
   copied: boolean;
   onClose: () => void;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
+  onZoomIn: (baseScale?: number) => void;
+  onZoomOut: (baseScale?: number) => void;
   onZoomReset: () => void;
   onZoomFit: () => void;
   onCopy: () => void;
@@ -72,16 +73,55 @@ export function MermaidZoomModal({
   onZoomFit,
   onCopy,
 }: MermaidZoomModalProps) {
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const svgHostRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
+    const previousActive =
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    closeBtnRef.current?.focus();
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         onClose();
+        return;
+      }
+      if (event.key === "Tab" && modalRef.current) {
+        const focusables = Array.from(
+          modalRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || !modalRef.current.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !modalRef.current.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (previousActive?.isConnected) {
+        previousActive.focus();
+      }
+    };
   }, [onClose]);
 
   const dims = useMemo(() => parseSvgDimensions(svg), [svg]);
@@ -93,12 +133,22 @@ export function MermaidZoomModal({
         : { width: `${zoomPercent}%` }
       : undefined;
 
+  const readFitBaseScale = (): number | undefined => {
+    if (zoomMode !== "fit" || !dims || dims.width <= 0) return undefined;
+    const svgEl = svgHostRef.current?.querySelector("svg");
+    if (!svgEl) return undefined;
+    const rectWidth = svgEl.getBoundingClientRect().width;
+    if (!Number.isFinite(rectWidth) || rectWidth <= 0) return undefined;
+    return rectWidth / dims.width;
+  };
+
   if (typeof document === "undefined") {
     return null;
   }
 
   return createPortal(
     <div
+      ref={modalRef}
       role="dialog"
       aria-modal="true"
       aria-label={t(locale, "mermaidExpand")}
@@ -118,7 +168,7 @@ export function MermaidZoomModal({
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={onZoomOut}
+            onClick={() => onZoomOut(readFitBaseScale())}
             disabled={zoomMode === "manual" && zoomScale <= MERMAID_ZOOM_MIN}
             className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-background text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             aria-label={t(locale, "mermaidZoomOut")}
@@ -156,7 +206,7 @@ export function MermaidZoomModal({
 
           <button
             type="button"
-            onClick={onZoomIn}
+            onClick={() => onZoomIn(readFitBaseScale())}
             disabled={zoomMode === "manual" && zoomScale >= MERMAID_ZOOM_MAX}
             className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-background text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             aria-label={t(locale, "mermaidZoomIn")}
@@ -187,6 +237,7 @@ export function MermaidZoomModal({
           </button>
 
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-background text-foreground transition-colors hover:bg-accent cursor-pointer"
@@ -207,10 +258,11 @@ export function MermaidZoomModal({
         }}
       >
         <div
+          ref={svgHostRef}
           className={
             zoomMode === "fit"
               ? "pi-mermaid-zoom-fit m-auto flex max-h-full max-w-full items-center justify-center"
-              : "pi-mermaid-zoom-manual m-auto min-h-fit min-w-fit shrink-0"
+              : "pi-mermaid-zoom-manual m-auto shrink-0"
           }
           style={manualStyle}
           data-zoom-mode={zoomMode}
@@ -381,6 +433,7 @@ export function MermaidBlockView({
 export interface MermaidBlockProps {
   code: string;
   isClosed: boolean;
+  streaming?: boolean;
   locale: LocaleId;
   resolvedTheme?: ResolvedTheme;
   renderSvg?: MermaidRenderFn;
@@ -389,6 +442,7 @@ export interface MermaidBlockProps {
 export const MermaidBlock = memo(function MermaidBlock({
   code,
   isClosed,
+  streaming = false,
   locale,
   resolvedTheme: resolvedThemeProp,
   renderSvg = renderMermaidSvg,
@@ -397,36 +451,36 @@ export const MermaidBlock = memo(function MermaidBlock({
   const theme = resolvedThemeProp ?? docTheme;
   const [state, dispatch] = useReducer(
     mermaidBlockReducer,
-    isClosed,
-    createInitialMermaidState,
+    undefined,
+    () => createInitialMermaidState(isClosed, streaming),
   );
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const renderSvgRef = useRef(renderSvg);
   renderSvgRef.current = renderSvg;
+  const runnerRef = useRef<MermaidLifecycleController | null>(null);
 
-  const runnerRef = useRef<ReturnType<typeof createMermaidLifecycleRunner> | null>(null);
-  if (!runnerRef.current) {
-    runnerRef.current = createMermaidLifecycleRunner(
+  useEffect(() => {
+    const runner = createMermaidLifecycleRunner(
       (diagramCode, targetTheme) => renderSvgRef.current(diagramCode, targetTheme),
       dispatch,
     );
-  }
-
-  useEffect(() => {
-    const runner = runnerRef.current!;
-    void runner.sync({ code, isClosed, theme });
-  }, [code, isClosed, theme]);
-
-  useEffect(() => {
+    runnerRef.current = runner;
     return () => {
-      runnerRef.current?.dispose();
+      runner.dispose();
+      if (runnerRef.current === runner) {
+        runnerRef.current = null;
+      }
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
     };
   }, []);
+
+  useEffect(() => {
+    void runnerRef.current?.sync({ code, isClosed, streaming, theme });
+  }, [code, isClosed, streaming, theme]);
 
   const handleCopy = async () => {
     try {
@@ -471,8 +525,8 @@ export const MermaidBlock = memo(function MermaidBlock({
           zoomScale={state.zoomScale}
           copied={copied}
           onClose={() => dispatch({ type: "close_zoom" })}
-          onZoomIn={() => dispatch({ type: "zoom_in" })}
-          onZoomOut={() => dispatch({ type: "zoom_out" })}
+          onZoomIn={(baseScale) => dispatch({ type: "zoom_in", baseScale })}
+          onZoomOut={(baseScale) => dispatch({ type: "zoom_out", baseScale })}
           onZoomReset={() => dispatch({ type: "zoom_reset" })}
           onZoomFit={() => dispatch({ type: "zoom_fit" })}
           onCopy={() => void handleCopy()}

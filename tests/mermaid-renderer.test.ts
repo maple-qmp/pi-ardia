@@ -184,6 +184,7 @@ test("Streaming unclosed mermaid stays on source placeholder, then closing fence
   await harness.runner.sync({
     code: "flowchart TD\n  A --> B\n",
     isClosed: false,
+    streaming: true,
     theme: "light",
   });
   assert.equal(calls.length, 0, "Unclosed fence must not invoke Mermaid render");
@@ -356,4 +357,104 @@ test("Theme switch preserves prior SVG during render, stale results are discarde
   );
   assert.equal(tsHtml.includes('data-slot="mermaid-block"'), false);
   assert.match(tsHtml, /language-ts/);
+});
+
+test("StrictMode mount-dispose-remount cycle renders cleanly, unclosed non-streaming omits Generating badge, and fit-to-manual zoom respects baseScale", async (t) => {
+  const cacheRoot = resolve("node_modules/.cache");
+  mkdirSync(cacheRoot, { recursive: true });
+  const dir = mkdtempSync(join(cacheRoot, "pi-ardia-mermaid-review-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { MarkdownRenderer } = await loadComponents(dir);
+
+  // 1. StrictMode simulation: runner #1 starts render and is disposed on unmount;
+  //    runner #2 is created on remount and must reach "rendered" cleanly.
+  let state = createInitialMermaidState(true, false);
+  const dispatch = (action: MermaidBlockAction) => {
+    state = mermaidBlockReducer(state, action);
+  };
+  let resolveFirst!: (svg: string) => void;
+  let calls = 0;
+  const renderFn = (_code: string, _theme: ResolvedTheme) => {
+    calls += 1;
+    if (calls === 1) {
+      return new Promise<string>((resolveSvg) => {
+        resolveFirst = resolveSvg;
+      });
+    }
+    return Promise.resolve('<svg id="remount-ok" viewBox="0 0 200 100"></svg>');
+  };
+
+  const runner1 = createMermaidLifecycleRunner(renderFn, dispatch);
+  const p1 = runner1.sync({ code: "flowchart TD\n  A-->B", isClosed: true, theme: "light" });
+  runner1.dispose();
+
+  const runner2 = createMermaidLifecycleRunner(renderFn, dispatch);
+  await runner2.sync({ code: "flowchart TD\n  A-->B", isClosed: true, theme: "light" });
+  resolveFirst('<svg id="disposed-first"></svg>');
+  await p1;
+
+  assert.equal(calls, 2);
+  assert.equal(state.phase, "rendered");
+  assert.equal(state.svg, '<svg id="remount-ok" viewBox="0 0 200 100"></svg>');
+
+  // 2. Non-streaming unclosed block renders static source without "Generating…".
+  const unclosedMd = "```mermaid\nflowchart TD\n  A-->B";
+  const staticUnclosedHtml = renderToStaticMarkup(
+    createElement(MarkdownRenderer, { content: unclosedMd, locale: "en", streaming: false }),
+  );
+  assert.match(staticUnclosedHtml, /data-mermaid-phase="unclosed"/);
+  assert.equal(/Generating…/.test(staticUnclosedHtml), false);
+  assert.match(staticUnclosedHtml, /flowchart TD/);
+
+  // Streaming → aborted/non-streaming transitions "streaming" → "unclosed" with 0 renders.
+  let abortCalls = 0;
+  const abortHarness = createHarness(false, async () => {
+    abortCalls += 1;
+    return "<svg></svg>";
+  });
+  await abortHarness.runner.sync({
+    code: "flowchart TD\n  A-->B",
+    isClosed: false,
+    streaming: true,
+    theme: "light",
+  });
+  assert.equal(abortHarness.getState().phase, "streaming");
+  await abortHarness.runner.sync({
+    code: "flowchart TD\n  A-->B",
+    isClosed: false,
+    streaming: false,
+    theme: "light",
+  });
+  assert.equal(abortHarness.getState().phase, "unclosed");
+  assert.equal(abortCalls, 0);
+
+  // 3. Fit-to-manual zoom uses rendered fit baseScale so "-" never enlarges a wide diagram.
+  assert.equal(MERMAID_ZOOM_MIN, 0.25);
+  let zoomState: MermaidBlockState = {
+    phase: "rendered",
+    viewMode: "diagram",
+    svg: '<svg viewBox="0 0 1000 300"></svg>',
+    errorMessage: null,
+    zoomOpen: true,
+    zoomMode: "fit",
+    zoomScale: 1,
+  };
+  const zoomOutFromFit = mermaidBlockReducer(zoomState, {
+    type: "zoom_out",
+    baseScale: 0.36,
+  });
+  assert.equal(zoomOutFromFit.zoomMode, "manual");
+  assert.equal(zoomOutFromFit.zoomScale, 0.25);
+
+  const zoomInFromFit = mermaidBlockReducer(zoomState, {
+    type: "zoom_in",
+    baseScale: 0.36,
+  });
+  assert.equal(zoomInFromFit.zoomMode, "manual");
+  assert.equal(zoomInFromFit.zoomScale, 0.5);
+
+  zoomState = mermaidBlockReducer(zoomInFromFit, { type: "zoom_out" });
+  assert.equal(zoomState.zoomScale, 0.25);
+  zoomState = mermaidBlockReducer(zoomState, { type: "zoom_out" });
+  assert.equal(zoomState.zoomScale, MERMAID_ZOOM_MIN);
 });

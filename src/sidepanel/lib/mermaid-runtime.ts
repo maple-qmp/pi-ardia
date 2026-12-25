@@ -137,12 +137,34 @@ export async function renderMermaidSvg(
     const mermaid = await loadMermaid();
     const id = `pi-mermaid-${++renderSeq}`;
 
+    const noMaxWidth = { useMaxWidth: false };
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
       suppressErrorRendering: true,
       theme: theme === "dark" ? "dark" : "default",
-      flowchart: { useMaxWidth: false },
+      flowchart: noMaxWidth,
+      sequence: noMaxWidth,
+      gantt: noMaxWidth,
+      journey: noMaxWidth,
+      timeline: noMaxWidth,
+      class: noMaxWidth,
+      state: noMaxWidth,
+      er: noMaxWidth,
+      pie: noMaxWidth,
+      quadrantChart: noMaxWidth,
+      xyChart: noMaxWidth,
+      requirement: noMaxWidth,
+      architecture: noMaxWidth,
+      mindmap: noMaxWidth,
+      gitGraph: noMaxWidth,
+      c4: noMaxWidth,
+      sankey: noMaxWidth,
+      packet: noMaxWidth,
+      block: noMaxWidth,
+      kanban: noMaxWidth,
+      radar: noMaxWidth,
+      venn: noMaxWidth,
       fontFamily:
         'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif',
     });
