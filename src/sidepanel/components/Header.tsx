@@ -13,6 +13,7 @@ import {
 import { summarizeUserMessageText } from "../../shared/skill-blocks.ts";
 import type { LocaleId, SessionInfo, ThemePreference } from "../../shared/protocol.ts";
 import { formatRelativeTime, t } from "../lib/i18n.ts";
+import { canCreateNewSession } from "../lib/session-shortcuts.ts";
 import { cn } from "../lib/utils.ts";
 import { Button } from "./ui/button.tsx";
 import {
@@ -216,7 +217,11 @@ export function Header({
     ? sessionLabel(activeSession, locale)
     : t(locale, "newSession");
 
-  const newSessionDisabled = !connected || (isCurrentEmpty && !isStreaming);
+  const newSessionDisabled = !canCreateNewSession({
+    connected,
+    isCurrentEmpty,
+    isStreaming,
+  });
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
 
   const handleConfirmDelete = async (sessionPath: string) => {
@@ -257,7 +262,8 @@ export function Header({
               className="font-medium"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
-              <span>{t(locale, "newSession")}</span>
+              <span className="flex-1">{t(locale, "newSession")}</span>
+              <kbd className="ml-auto text-[11px] font-sans text-muted-foreground">Ctrl+N</kbd>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>{t(locale, "sessions")}</DropdownMenuLabel>
@@ -339,7 +345,7 @@ export function Header({
           <TooltipContent side="bottom">
             {isCurrentEmpty && connected && !isStreaming
               ? t(locale, "emptySessionDisabled")
-              : t(locale, "newSession")}
+              : t(locale, "newSessionTooltip")}
           </TooltipContent>
         </Tooltip>
       </div>

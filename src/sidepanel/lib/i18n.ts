@@ -5,6 +5,7 @@ export type { LocaleId };
 const zhCN = {
   appName: "pi-ardia",
   newSession: "新会话",
+  newSessionTooltip: "新会话 (Ctrl+N)",
   switchSession: "切换会话",
   noSessions: "暂无历史会话",
   emptySessionDisabled: "当前已是空会话",
@@ -180,6 +181,7 @@ export type I18nKey = keyof typeof zhCN;
 const en: Record<I18nKey, string> = {
   appName: "pi-ardia",
   newSession: "New session",
+  newSessionTooltip: "New session (Ctrl+N)",
   switchSession: "Switch session",
   noSessions: "No saved sessions",
   emptySessionDisabled: "Already in an empty session",

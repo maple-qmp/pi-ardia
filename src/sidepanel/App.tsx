@@ -21,6 +21,7 @@ import {
 } from "./lib/bridge-client.ts";
 import { detectInitialLocale, normalizeLocale, t } from "./lib/i18n.ts";
 import { executeRetryTurn, findPrecedingUserMessage } from "./lib/message-actions.ts";
+import { canCreateNewSession, isNewSessionShortcut } from "./lib/session-shortcuts.ts";
 import type { FrontendQuickCommandId } from "./lib/slash-commands.ts";
 
 const LOCALE_STORAGE_KEY = "pi_ardia_locale";
@@ -259,6 +260,7 @@ export function App() {
   );
 
   const handleNewSession = useCallback(() => {
+    setInlineNotice(null);
     void client.newSession();
   }, [client]);
 
@@ -307,6 +309,27 @@ export function App() {
 
   const isCurrentEmpty = snapshot.chat.messages.length === 0;
   const sessionKey = snapshot.sessionPath ?? snapshot.sessionId ?? "default";
+  const canNewSession = canCreateNewSession({
+    connected: snapshot.phase === "connected",
+    isCurrentEmpty,
+    isStreaming: snapshot.chat.isStreaming,
+  });
+  const canNewSessionRef = useRef(canNewSession);
+  canNewSessionRef.current = canNewSession;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isNewSessionShortcut(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!canNewSessionRef.current) return;
+      handleNewSession();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [handleNewSession]);
 
   return (
     <TooltipProvider delayDuration={300}>
