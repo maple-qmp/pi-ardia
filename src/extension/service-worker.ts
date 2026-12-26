@@ -16,6 +16,7 @@ import { type BrowserPageContext, PANEL_PORT_NAME } from "../shared/protocol.ts"
 
 export { PANEL_PORT_NAME };
 export const TAB_UPDATE_DEBOUNCE_MS = 100;
+export const SIDEPANEL_PATH = "sidepanel.html";
 
 export interface ChromeTabLike {
   id?: number;
@@ -33,6 +34,12 @@ export interface ChromePortLike {
   onDisconnect: { addListener(listener: () => void): void };
 }
 
+export interface ChromeSidePanelOptions {
+  tabId?: number;
+  path?: string;
+  enabled?: boolean;
+}
+
 export interface ChromeApiLike {
   runtime: {
     onConnect: { addListener(listener: (port: ChromePortLike) => void): void };
@@ -44,9 +51,17 @@ export interface ChromeApiLike {
         ) => void,
       ): void;
     };
+    onInstalled?: { addListener(listener: () => void): void };
+    onStartup?: { addListener(listener: () => void): void };
+  };
+  action?: {
+    onClicked: { addListener(listener: (tab: ChromeTabLike) => void): void };
   };
   sidePanel?: {
     setPanelBehavior?: (opts: { openPanelOnActionClick: boolean }) => Promise<void>;
+    setOptions?: (opts: ChromeSidePanelOptions) => Promise<void>;
+    open?: (opts: { tabId?: number; windowId?: number }) => Promise<void>;
+    close?: (opts: { tabId?: number; windowId?: number }) => Promise<void>;
   };
   tabs: {
     get(tabId: number): Promise<ChromeTabLike>;
@@ -56,6 +71,9 @@ export interface ChromeApiLike {
       currentWindow?: boolean;
       lastFocusedWindow?: boolean;
     }): Promise<ChromeTabLike[]>;
+    onCreated?: {
+      addListener(listener: (tab: ChromeTabLike) => void): void;
+    };
     onActivated: {
       addListener(listener: (info: { tabId: number; windowId?: number }) => void): void;
     };
@@ -118,6 +136,8 @@ export function createServiceWorker(
   const debounceMs = options.debounceMs ?? TAB_UPDATE_DEBOUNCE_MS;
 
   const ports = new Map<ChromePortLike, number | undefined>();
+  const portTabIds = new Map<ChromePortLike, number>();
+  const openPanelTabs = new Set<number>();
   const selections = new Map<number, CachedSelection>();
   const selectionVersion = new Map<number, number>();
   const injectedTabs = new Set<number>();
@@ -357,7 +377,13 @@ export function createServiceWorker(
     if (winId !== undefined) {
       tab = await queryFirstActiveTab({ active: true, windowId: winId });
       if (tab?.id !== undefined) {
-        if (ports.has(port)) ports.set(port, winId);
+        if (ports.has(port)) {
+          ports.set(port, winId);
+          if (force) {
+            portTabIds.set(port, tab.id);
+            openPanelTabs.add(tab.id);
+          }
+        }
         await publishTab(
           tab.id,
           normalizeWindowId(tab.windowId) ?? winId,
@@ -374,6 +400,10 @@ export function createServiceWorker(
 
     tab = await queryFallbackActiveTab();
     if (tab?.id !== undefined) {
+      if (ports.has(port) && force) {
+        portTabIds.set(port, tab.id);
+        openPanelTabs.add(tab.id);
+      }
       await publishTab(tab.id, normalizeWindowId(tab.windowId), force, {
         refreshSelection,
       });
@@ -391,14 +421,59 @@ export function createServiceWorker(
     );
   };
 
-  void chromeApi.sidePanel
-    ?.setPanelBehavior?.({ openPanelOnActionClick: true })
-    .catch(() => {});
+  const configureDefaultSidePanel = (): void => {
+    void chromeApi.sidePanel
+      ?.setPanelBehavior?.({ openPanelOnActionClick: false })
+      .catch(() => {});
+    void chromeApi.sidePanel
+      ?.setOptions?.({ enabled: false })
+      .catch(() => {});
+  };
+
+  configureDefaultSidePanel();
+  chromeApi.runtime.onInstalled?.addListener(configureDefaultSidePanel);
+  chromeApi.runtime.onStartup?.addListener(configureDefaultSidePanel);
+
+  chromeApi.action?.onClicked.addListener((tab) => {
+    const tabId = tab.id;
+    if (tabId === undefined) return;
+    if (openPanelTabs.has(tabId)) {
+      openPanelTabs.delete(tabId);
+      const disableTabPanel = () => {
+        void chromeApi.sidePanel
+          ?.setOptions?.({ tabId, enabled: false })
+          .catch(() => {});
+      };
+      if (chromeApi.sidePanel?.close) {
+        void chromeApi.sidePanel
+          .close({ tabId })
+          .catch(() => {})
+          .finally(disableTabPanel);
+      } else {
+        disableTabPanel();
+      }
+      return;
+    }
+    openPanelTabs.add(tabId);
+    void chromeApi.sidePanel
+      ?.setOptions?.({ tabId, path: SIDEPANEL_PATH, enabled: true })
+      .catch(() => {});
+    void chromeApi.sidePanel
+      ?.open?.({ tabId })
+      .catch(() => {
+        openPanelTabs.delete(tabId);
+      });
+  });
 
   chromeApi.runtime.onConnect.addListener((port) => {
     if (port.name !== panelPortName) return;
     ports.set(port, undefined);
     port.onDisconnect.addListener(() => {
+      const portTabId = portTabIds.get(port);
+      portTabIds.delete(port);
+      if (portTabId !== undefined) {
+        openPanelTabs.delete(portTabId);
+      }
       ports.delete(port);
       lastPublishedByPort.delete(port);
     });
@@ -444,6 +519,14 @@ export function createServiceWorker(
     }
   });
 
+  chromeApi.tabs.onCreated?.addListener((tab) => {
+    if (tab.id === undefined) return;
+    openPanelTabs.delete(tab.id);
+    void chromeApi.sidePanel
+      ?.setOptions?.({ tabId: tab.id, enabled: false })
+      .catch(() => {});
+  });
+
   chromeApi.tabs.onActivated.addListener(({ tabId, windowId }) => {
     void publishTab(tabId, windowId, false, { refreshSelection: true });
   });
@@ -470,6 +553,7 @@ export function createServiceWorker(
 
   chromeApi.tabs.onRemoved.addListener((tabId, { windowId }) => {
     clearUpdateTimer(tabId);
+    openPanelTabs.delete(tabId);
     selections.delete(tabId);
     selectionVersion.delete(tabId);
     injectedTabs.delete(tabId);
@@ -491,6 +575,7 @@ export function createServiceWorker(
     publishActiveTab,
     getPortCount: () => ports.size,
     hasCachedSelection: (tabId: number) => selections.has(tabId),
+    isPanelOpenForTab: (tabId: number) => openPanelTabs.has(tabId),
   };
 }
 

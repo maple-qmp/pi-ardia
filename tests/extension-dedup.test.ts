@@ -474,3 +474,131 @@ test("connectPageContextPort reconnects after disconnect and ignores auxiliary w
   handle.dispose();
   assert.equal(winListeners.size, 0);
 });
+
+test("service-worker isolates sidePanel per tab: new tabs disabled by default, action click toggles current tab", async () => {
+  let installedListener!: () => void;
+  let startupListener!: () => void;
+  let actionClickedListener!: (tab: ChromeTabLike) => void;
+  let createdListener!: (tab: ChromeTabLike) => void;
+  let removedListener!: (tabId: number, info: { windowId?: number }) => void;
+  let connectListener!: (port: ChromePortLike) => void;
+
+  const panelBehaviorCalls: Array<{ openPanelOnActionClick: boolean }> = [];
+  const setOptionsCalls: Array<{ tabId?: number; path?: string; enabled?: boolean }> = [];
+  const openCalls: Array<{ tabId?: number; windowId?: number }> = [];
+  const closeCalls: Array<{ tabId?: number; windowId?: number }> = [];
+  let rejectNextOpen = false;
+
+  const tabs = new Map<number, ChromeTabLike>([
+    [10, { id: 10, windowId: 1, active: true, url: "https://example.com/10", title: "Tab 10" }],
+    [11, { id: 11, windowId: 1, active: false, url: "https://example.com/11", title: "Tab 11" }],
+  ]);
+
+  const api: ChromeApiLike = {
+    runtime: {
+      onConnect: { addListener: (fn) => (connectListener = fn) },
+      onMessage: { addListener: () => {} },
+      onInstalled: { addListener: (fn) => (installedListener = fn) },
+      onStartup: { addListener: (fn) => (startupListener = fn) },
+    },
+    action: {
+      onClicked: { addListener: (fn) => (actionClickedListener = fn) },
+    },
+    sidePanel: {
+      setPanelBehavior: async (opts) => {
+        panelBehaviorCalls.push(opts);
+      },
+      setOptions: async (opts) => {
+        setOptionsCalls.push(opts);
+      },
+      open: async (opts) => {
+        openCalls.push(opts);
+        if (rejectNextOpen) {
+          rejectNextOpen = false;
+          throw new Error("cannot open");
+        }
+      },
+      close: async (opts) => {
+        closeCalls.push(opts);
+      },
+    },
+    tabs: {
+      get: async (tabId) => {
+        const tab = tabs.get(tabId);
+        if (!tab) throw new Error("missing tab");
+        return tab;
+      },
+      query: async () => [...tabs.values()].filter((t) => t.active),
+      onCreated: { addListener: (fn) => (createdListener = fn) },
+      onActivated: { addListener: () => {} },
+      onUpdated: { addListener: () => {} },
+      onRemoved: { addListener: (fn) => (removedListener = fn) },
+    },
+    scripting: {
+      executeScript: async () => [{ result: [] }],
+    },
+  };
+
+  const sw = createServiceWorker(api, { debounceMs: 25 });
+
+  // 1. Startup disables global sidePanel and turns off automatic action click.
+  assert.deepEqual(panelBehaviorCalls, [{ openPanelOnActionClick: false }]);
+  assert.deepEqual(setOptionsCalls, [{ enabled: false }]);
+
+  installedListener();
+  startupListener();
+  assert.equal(panelBehaviorCalls.length, 3);
+  assert.equal(setOptionsCalls.length, 3);
+
+  // 2. Click action icon on Tab 10 -> enables and opens synchronously for tabId 10.
+  actionClickedListener(tabs.get(10)!);
+  assert.equal(sw.isPanelOpenForTab(10), true);
+  assert.deepEqual(setOptionsCalls.at(-1), {
+    tabId: 10,
+    path: "sidepanel.html",
+    enabled: true,
+  });
+  assert.deepEqual(openCalls.at(-1), { tabId: 10 });
+
+  // 3. Creating a new Tab 12 while Tab 10 is open explicitly disables Tab 12.
+  const tab12: ChromeTabLike = { id: 12, windowId: 1, active: true, url: "chrome://newtab" };
+  tabs.set(12, tab12);
+  createdListener(tab12);
+  assert.equal(sw.isPanelOpenForTab(12), false);
+  assert.equal(sw.isPanelOpenForTab(10), true);
+  assert.deepEqual(setOptionsCalls.at(-1), { tabId: 12, enabled: false });
+
+  // 4. Click action icon again on Tab 10 -> closes and disables Tab 10.
+  actionClickedListener(tabs.get(10)!);
+  await delay(10);
+  assert.equal(sw.isPanelOpenForTab(10), false);
+  assert.deepEqual(closeCalls.at(-1), { tabId: 10 });
+  assert.deepEqual(setOptionsCalls.at(-1), { tabId: 10, enabled: false });
+
+  // 5. Panel port connects on active Tab 10 and disconnects (user clicks X) -> resets open state.
+  tabs.get(10)!.active = true;
+  let onMsg!: (msg: unknown) => void;
+  let onDisc!: () => void;
+  connectListener({
+    name: PANEL_PORT_NAME,
+    postMessage: () => {},
+    onMessage: { addListener: (fn) => (onMsg = fn) },
+    onDisconnect: { addListener: (fn) => (onDisc = fn) },
+  });
+  onMsg({ type: "panel_ready", windowId: 1 });
+  await delay(20);
+  assert.equal(sw.isPanelOpenForTab(10), true);
+  onDisc();
+  assert.equal(sw.isPanelOpenForTab(10), false);
+
+  // 6. Failed open() rolls back openPanelTabs state, and tabs.onRemoved cleans up.
+  rejectNextOpen = true;
+  actionClickedListener(tabs.get(11)!);
+  await delay(10);
+  assert.equal(sw.isPanelOpenForTab(11), false);
+
+  actionClickedListener(tabs.get(11)!);
+  assert.equal(sw.isPanelOpenForTab(11), true);
+  removedListener(11, { windowId: 1 });
+  assert.equal(sw.isPanelOpenForTab(11), false);
+});
