@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Minimal Ardia/Chromium side-panel bridge, native messaging launcher, MV3 extension skeleton, and context engine for pi",
   "type": "module",
+  "license": "MIT",
   "private": true,
   "engines": {
     "node": ">=22.6.0"
